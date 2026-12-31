@@ -98,7 +98,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(380))
+    contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
 
     PanelKeyCatcher {
@@ -293,8 +293,8 @@ Panel {
 
           Column {
             width: parent.width
-            spacing: Style.space(4)
-            visible: root.service && root.service.playerAvailable === true && (root.service.playerTitle !== "" || root.service.playerPlaying || root.service.playerPaused)
+            spacing: Style.space(8)
+            visible: root.service && root.service.playerPlaying === true
 
             Text {
               width: parent.width
@@ -307,27 +307,48 @@ Panel {
               renderType: Text.NativeRendering
             }
 
-            Text {
+            RowLayout {
               width: parent.width
-              textFormat: Text.PlainText
-              text: root.service ? (root.service.playerTitle || "Без названия") : ""
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              wrapMode: Text.WordWrap
-              renderType: Text.NativeRendering
-            }
+              spacing: Style.space(10)
 
-            Text {
-              width: parent.width
-              visible: text !== ""
-              textFormat: Text.PlainText
-              text: root.service ? String(root.service.playerPodcast || "") : ""
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              renderType: Text.NativeRendering
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.service ? (root.service.playerTitle || "Без названия") : ""
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: text !== ""
+                  textFormat: Text.PlainText
+                  text: root.service ? String(root.service.playerPodcast || "") : ""
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
+                }
+              }
+
+              Button {
+                iconText: root.service && root.service.playerPlaying ? "󰏤" : "󰐊"
+                tooltipText: root.service && root.service.playerPlaying ? "Пауза" : "Продолжить"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: if (root.service) root.service.togglePlayback()
+              }
             }
 
             RowLayout {
@@ -386,15 +407,6 @@ Panel {
                 renderType: Text.NativeRendering
               }
             }
-
-            Button {
-              iconText: root.service && root.service.playerPlaying ? "󰏤" : "󰐊"
-              tooltipText: root.service && root.service.playerPlaying ? "Пауза" : "Продолжить"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: if (root.service) root.service.togglePlayback()
-            }
           }
 
           Text {
@@ -422,55 +434,58 @@ Panel {
           Repeater {
             model: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true ? root.inboxRows : []
 
-            Column {
+            RowLayout {
               id: inboxItem
               required property var modelData
               width: column.width
-              spacing: Style.space(4)
+              spacing: Style.space(8)
 
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: inboxItem.modelData.title || "Без названия"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideRight
-                renderType: Text.NativeRendering
-              }
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
 
-              Text {
-                width: parent.width
-                visible: text !== ""
-                textFormat: Text.PlainText
-                text: inboxItem.modelData.podcast || ""
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                renderType: Text.NativeRendering
-              }
-
-              Row {
-                spacing: Style.space(6)
-
-                Button {
-                  iconText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "󰏤" : "󰐊"
-                  tooltipText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "Пауза" : "Играть"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  bordered: true
-                  onClicked: if (root.service) root.service.toggleInboxEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: inboxItem.modelData.title || "Без названия"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
                 }
 
-                Button {
-                  text: "Играть следующим"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  bordered: true
-                  onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                Text {
+                  Layout.fillWidth: true
+                  visible: text !== ""
+                  textFormat: Text.PlainText
+                  text: inboxItem.modelData.podcast || ""
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
                 }
+              }
+
+              Button {
+                iconText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "󰏤" : "󰐊"
+                tooltipText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "Пауза" : "Играть"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: if (root.service) root.service.toggleInboxEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+              }
+
+              Button {
+                iconText: "󰒭"
+                tooltipText: "Играть следующим"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
               }
             }
           }
@@ -501,55 +516,58 @@ Panel {
           Repeater {
             model: root.showQueue ? root.queueRows : []
 
-            Column {
+            RowLayout {
               id: queueItem
               required property var modelData
               width: column.width
-              spacing: Style.space(4)
+              spacing: Style.space(8)
 
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: queueItem.modelData.title || "Без названия"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideRight
-                renderType: Text.NativeRendering
-              }
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
 
-              Text {
-                width: parent.width
-                visible: text !== ""
-                textFormat: Text.PlainText
-                text: queueItem.modelData.podcast || ""
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-                renderType: Text.NativeRendering
-              }
-
-              Row {
-                spacing: Style.space(6)
-
-                Button {
-                  text: "Играть следующим"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  bordered: true
-                  onClicked: if (root.service) root.service.playNext(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: queueItem.modelData.title || "Без названия"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
                 }
 
-                Button {
-                  text: "Убрать"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  bordered: true
-                  onClicked: if (root.service) root.service.removeFromQueue(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                Text {
+                  Layout.fillWidth: true
+                  visible: text !== ""
+                  textFormat: Text.PlainText
+                  text: queueItem.modelData.podcast || ""
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                  renderType: Text.NativeRendering
                 }
+              }
+
+              Button {
+                iconText: "󰒭"
+                tooltipText: "Играть следующим"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: if (root.service) root.service.playNext(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+              }
+
+              Button {
+                iconText: "󰐓"
+                tooltipText: "Убрать"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: if (root.service) root.service.removeFromQueue(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
               }
             }
           }
@@ -569,20 +587,21 @@ Panel {
             spacing: Style.space(6)
 
             Button {
-              text: "Сайт"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              bordered: true
-              onClicked: if (root.service) root.service.openPinepods()
-            }
-
-            Button {
-              text: "Обновить"
+              iconText: "󰑐"
+              tooltipText: "Обновить"
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
               onClicked: if (root.service) root.service.refresh()
+            }
+
+            Button {
+              iconText: "󰖟"
+              tooltipText: "Сайт"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: if (root.service) root.service.openPinepods()
             }
           }
 

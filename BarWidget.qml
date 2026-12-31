@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -53,8 +54,9 @@ BarWidget {
   readonly property int inboxCount: svc ? Number(svc.inboxCount) || 0 : 0
   readonly property bool showTitle: setting("showTitle", true) === true
   readonly property int maxTitleChars: Math.max(8, Math.min(48, Number(setting("maxTitleChars", 28)) || 28))
-  readonly property string firstTitle: svc ? String(svc.firstTitle || "") : ""
-  readonly property string barTitle: showTitle && firstTitle !== "" ? Model.clip(firstTitle, maxTitleChars) : ""
+  readonly property bool playingNow: svc ? (svc.playerPlaying === true && svc.playerPaused !== true) : false
+  readonly property string playingTitle: playingNow && svc ? String(svc.playerTitle || "") : ""
+  readonly property string barTitle: showTitle && playingNow && playingTitle !== "" ? Model.clip(playingTitle, maxTitleChars) : ""
   readonly property bool showCount: inboxSupported && inboxCount > 0
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
@@ -82,7 +84,7 @@ BarWidget {
     if (linkState !== "ready") return "PinePods — " + Model.statusLabel(linkState)
     var parts = ["PinePods"]
     if (inboxSupported) parts.push("входящие: " + inboxCount)
-    if (firstTitle !== "") parts.push(Model.clip(firstTitle, 80))
+    if (playingNow && playingTitle !== "") parts.push(Model.clip(playingTitle, 80))
     return parts.join(" · ")
   }
 
@@ -116,6 +118,9 @@ BarWidget {
     function onLinkStateChanged() { root.injectPanel() }
     function onQueueChanged() { root.injectPanel() }
     function onInboxChanged() { root.injectPanel() }
+    function onPlayerPlayingChanged() { root.injectPanel() }
+    function onPlayerPausedChanged() { root.injectPanel() }
+    function onPlayerTitleChanged() { root.injectPanel() }
   }
 
   WidgetButton {
@@ -148,24 +153,28 @@ BarWidget {
         height: Style.bar.iconCanvas
         anchors.verticalCenter: parent.verticalCenter
 
-        Rectangle {
+        Image {
+          id: coneIcon
           anchors.fill: parent
-          anchors.margins: 1
-          radius: width * 0.28
-          color: "transparent"
-          border.width: 1.4
-          border.color: root.linkState === "ready" ? root.foreground : Qt.darker(root.foreground, 1.4)
+          source: Qt.resolvedUrl("pine-cone.svg")
+          sourceSize.width: Math.round(width * Screen.devicePixelRatio)
+          sourceSize.height: Math.round(height * Screen.devicePixelRatio)
+          fillMode: Image.PreserveAspectFit
+          smooth: true
+          visible: false
+          layer.enabled: true
         }
 
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "P"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.body
-          font.bold: true
-          renderType: Text.NativeRendering
+        Rectangle {
+          anchors.fill: coneIcon
+          color: root.linkState === "ready" ? root.foreground : Qt.darker(root.foreground, 1.4)
+          layer.enabled: true
+          layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: coneIcon
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+          }
         }
       }
 

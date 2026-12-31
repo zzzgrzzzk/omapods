@@ -702,6 +702,7 @@ def pause_our_player(save: bool = True) -> bool:
 
 
 def stop_our_player(save: bool = True) -> None:
+    state = read_runtime(PLAYER_PATH)
     if our_player_running():
         position = mpv_property("time-pos")
         pause_our_player(save=False)
@@ -711,15 +712,24 @@ def stop_our_player(save: bool = True) -> None:
             except (TypeError, ValueError):
                 pass
         mpv_command({"command": ["quit"]})
-        state = read_runtime(PLAYER_PATH)
         pid = state.get("mpvPid")
         if pid_alive(pid):
             try:
                 os.kill(int(pid), signal.SIGTERM)
             except (OSError, TypeError, ValueError):
                 pass
+    watch = state.get("watchPid")
+    if pid_alive(watch):
+        try:
+            os.kill(int(watch), signal.SIGTERM)
+        except (OSError, TypeError, ValueError):
+            pass
     try:
         MPV_SOCKET.unlink()
+    except OSError:
+        pass
+    try:
+        PLAYER_PATH.unlink()
     except OSError:
         pass
 
@@ -1262,6 +1272,12 @@ def cmd_open() -> int:
     return 0
 
 
+def cmd_stop() -> int:
+    stop_our_player(save=True)
+    emit({"ok": True, "state": "stopped", "message": "Остановлено", "player": playback_state()})
+    return 0
+
+
 def cmd_pause() -> int:
     if pause_our_player(save=True):
         emit({"ok": True, "state": "paused", "message": "Пауза", "player": playback_state()})
@@ -1307,6 +1323,7 @@ def build_parser() -> argparse.ArgumentParser:
     open_keys = sub.add_parser("open-keys")
     open_keys.add_argument("--print", action="store_true")
     sub.add_parser("pause")
+    sub.add_parser("stop")
     sub.add_parser("resume")
     seek = sub.add_parser("seek")
     seek.add_argument("--position", required=True)
@@ -1352,6 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_open_keys(print_only=bool(args.print))
     if args.command == "pause":
         return cmd_pause()
+    if args.command == "stop":
+        return cmd_stop()
     if args.command == "resume":
         return cmd_resume()
     if args.command == "seek":

@@ -194,7 +194,7 @@ Item {
     playerPlaying = p.playing === true
     playerPaused = p.paused === true
     playerIdentity = Model.clip(p.identity || "", 80)
-    playerTitle = Model.clip(p.title || "", 200)
+    playerTitle = (p.available === true) ? Model.clip(p.title || "", 200) : ""
     playerPodcast = Model.clip(p.podcast || "", 120)
     playerEpisodeId = Model.asInt(p.episodeId, -1)
     playerPosition = Math.max(0, Number(p.position) || 0)
@@ -341,7 +341,7 @@ Item {
     id: playerTimer
     interval: 2000
     repeat: true
-    running: root.playerAvailable || root.playerPlaying || root.playerPaused
+    running: true
     onTriggered: root.refreshPlayer()
   }
 }
