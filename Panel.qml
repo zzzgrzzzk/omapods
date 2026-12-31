@@ -438,6 +438,8 @@ Panel {
 
               Text {
                 width: parent.width
+                topPadding: Style.space(8)
+                bottomPadding: Style.space(12)
                 textFormat: Text.PlainText
                 text: "Входящие: " + (root.service ? root.service.inboxCount : 0)
                 color: root.foreground
@@ -590,6 +592,8 @@ Panel {
 
               Text {
                 width: parent.width
+                topPadding: Style.space(8)
+                bottomPadding: Style.space(12)
                 textFormat: Text.PlainText
                 text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
                 color: root.dim
