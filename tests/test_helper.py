@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -103,28 +104,46 @@ class FakePinepods(BaseHTTPRequestHandler):
             if not self._key_ok():
                 self._send(401, {"detail": "no"})
                 return
-            self._send(
-                200,
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                offset = max(0, int((query.get("offset") or ["0"])[0]))
+            except ValueError:
+                offset = 0
+            try:
+                limit = max(1, int((query.get("limit") or ["50"])[0]))
+            except ValueError:
+                limit = 50
+            episodes = [
                 {
-                    "total": 4,
-                    "episodes": [
-                        {
-                            "episodetitle": "<b>Inbox newest</b>",
-                            "podcastname": "Inbox Show",
-                            "episodeid": 11,
-                            "is_youtube": False,
-                            "queued": False,
-                        },
-                        {
-                            "episodetitle": "Inbox older",
-                            "podcastname": "Other Show",
-                            "episodeid": 10,
-                            "is_youtube": True,
-                            "queued": True,
-                        },
-                    ],
+                    "episodetitle": "<b>Inbox newest</b>",
+                    "podcastname": "Inbox Show",
+                    "episodeid": 11,
+                    "is_youtube": False,
+                    "queued": False,
                 },
-            )
+                {
+                    "episodetitle": "Inbox older",
+                    "podcastname": "Other Show",
+                    "episodeid": 10,
+                    "is_youtube": True,
+                    "queued": True,
+                },
+                {
+                    "episodetitle": "Inbox third",
+                    "podcastname": "Inbox Show",
+                    "episodeid": 9,
+                    "is_youtube": False,
+                    "queued": False,
+                },
+                {
+                    "episodetitle": "Inbox fourth",
+                    "podcastname": "Other Show",
+                    "episodeid": 8,
+                    "is_youtube": False,
+                    "queued": False,
+                },
+            ]
+            self._send(200, {"total": 4, "episodes": episodes[offset:offset + limit]})
             return
         self._send(404, {"detail": "no"})
 
@@ -257,6 +276,11 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(status["inboxCount"], 4)
         self.assertEqual(status["inboxTotal"], 4)
         self.assertEqual(status["inbox"][0]["episodeId"], 11)
+        code, page = self.run_helper(["inbox", "--offset", "2", "--limit", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(page["inboxTotal"], 4)
+        self.assertEqual([row["episodeId"] for row in page["inbox"]], [9, 8])
+        self.assertNotIn(API_KEY, json.dumps(page))
         self.assertEqual(status["inbox"][0]["title"], "<b>Inbox newest</b>")
         self.assertEqual(status["inbox"][0]["podcast"], "Inbox Show")
         self.assertEqual(status["queue"][0]["episodeId"], 1)

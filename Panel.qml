@@ -21,7 +21,15 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property int queueLimit: Math.max(3, Math.min(12, Number(setting("queueLimit", service && service.queueLimit ? service.queueLimit : 6)) || 6))
   readonly property var queueRows: service ? Model.queueRows(service.queue, queueLimit) : []
-  readonly property var inboxRows: service ? Model.inboxRows(service.inbox, queueLimit) : []
+  readonly property var inboxRows: service && service.inboxPageReady ? service.inboxPage : (service ? Model.inboxRows(service.inbox, queueLimit) : [])
+  readonly property int inboxOffset: service ? service.inboxOffset : 0
+  readonly property int inboxTotal: service ? Math.max(service.inboxTotal, service.inboxCount) : 0
+  readonly property bool canInboxPrev: inboxOffset > 0
+  readonly property bool canInboxNext: inboxOffset + inboxRows.length < inboxTotal
+  readonly property string inboxPageLabel: {
+    if (inboxRows.length === 0) return "0 из " + inboxTotal
+    return (inboxOffset + 1) + "–" + (inboxOffset + inboxRows.length) + " из " + inboxTotal
+  }
   readonly property bool showQueue: root.service && root.service.linkState === "ready" && (root.queueRows.length > 0 || root.service.inboxSupported !== true)
   readonly property bool needsSetup: !service || service.linkState === "missing_key" || service.linkState === "bad_key" || service.linkState === "bad_url" || service.hasKey !== true
   readonly property bool editing: urlField.activeFocus || keyField.activeFocus
@@ -89,6 +97,7 @@ Panel {
     setupNotice = ""
     if (service && service.serverUrl) draftUrl = String(service.serverUrl)
     if (service && typeof service.refresh === "function") service.refresh()
+    if (service && typeof service.loadInboxPage === "function") service.loadInboxPage(0)
   }
 
   KeyboardPanel {
@@ -521,16 +530,42 @@ Panel {
                 }
               }
 
-              Text {
+              RowLayout {
                 width: parent.width
-                visible: root.service && root.service.inboxTotal > root.inboxRows.length
-                topPadding: Style.space(4)
-                textFormat: Text.PlainText
-                text: "Ещё во входящих: " + (root.service ? root.service.inboxTotal - root.inboxRows.length : 0)
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                renderType: Text.NativeRendering
+                spacing: Style.space(8)
+
+                Button {
+                  iconText: "󰅁"
+                  tooltipText: "Предыдущие"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  enabled: root.canInboxPrev
+                  opacity: root.canInboxPrev ? 1 : 0.4
+                  onClicked: if (root.service) root.service.loadInboxPage(root.inboxOffset - root.queueLimit)
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  horizontalAlignment: Text.AlignHCenter
+                  textFormat: Text.PlainText
+                  text: root.inboxPageLabel
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  renderType: Text.NativeRendering
+                }
+
+                Button {
+                  iconText: "󰅂"
+                  tooltipText: "Следующие"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  enabled: root.canInboxNext
+                  opacity: root.canInboxNext ? 1 : 0.4
+                  onClicked: if (root.service) root.service.loadInboxPage(root.inboxOffset + root.queueLimit)
+                }
               }
             }
           }
@@ -659,7 +694,11 @@ Panel {
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
-              onClicked: if (root.service) root.service.refresh()
+              onClicked: {
+                if (!root.service) return
+                root.service.refresh()
+                root.service.loadInboxPage(root.inboxOffset)
+              }
             }
 
             Button {

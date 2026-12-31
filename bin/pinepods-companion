@@ -311,10 +311,18 @@ def sanitize_episode(item: dict) -> dict | None:
     }
 
 
-def fetch_inbox(base: str, key: str, limit: int = MAX_INBOX_RETURN) -> tuple[bool, list[dict], int | None]:
+def fetch_inbox(base: str, key: str, limit: int = MAX_INBOX_RETURN, offset: int = 0) -> tuple[bool, list[dict], int | None]:
     status, body = request_json(
         "GET",
-        api_url(base, "/api/data/inbox", {"limit": max(1, min(50, limit)), "sort": "newest"}),
+        api_url(
+            base,
+            "/api/data/inbox",
+            {
+                "limit": max(1, min(50, limit)),
+                "offset": max(0, offset),
+                "sort": "newest",
+            },
+        ),
         key,
     )
     if status in (404, 405, 501):
@@ -1021,6 +1029,32 @@ def cmd_seek(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_inbox(args: argparse.Namespace) -> int:
+    try:
+        offset = max(0, int(args.offset))
+        limit = max(1, min(MAX_INBOX_RETURN, int(args.limit)))
+    except (TypeError, ValueError):
+        return fail("error", "Некорректная страница входящих.")
+    try:
+        base, key = load_credentials()
+        listed, rows, total = fetch_inbox(base, key, limit=limit, offset=offset)
+    except HelperError as exc:
+        return fail(exc.state if exc.state != "missing_api" else "error", exc.message)
+    if not listed:
+        return fail("error", "Входящие недоступны.")
+    emit(
+        {
+            "ok": True,
+            "state": "ready",
+            "inbox": rows[:limit],
+            "inboxTotal": total if total is not None else len(rows),
+            "offset": offset,
+            "limit": limit,
+        }
+    )
+    return 0
+
+
 def cmd_status() -> int:
     view = public_credentials_view()
     prefs = load_prefs()
@@ -1318,6 +1352,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="PinePods companion helper")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
+    inbox = sub.add_parser("inbox")
+    inbox.add_argument("--offset", default="0")
+    inbox.add_argument("--limit", default=str(MAX_INBOX_RETURN))
     sub.add_parser("save")
     sub.add_parser("open")
     open_keys = sub.add_parser("open-keys")
@@ -1353,6 +1390,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "status":
         return cmd_status()
+    if args.command == "inbox":
+        return cmd_inbox(args)
     if args.command == "save":
         return cmd_save()
     if args.command == "bump":

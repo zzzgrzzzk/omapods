@@ -23,6 +23,9 @@ Item {
   property int inboxCount: 0
   property var inbox: []
   property int inboxTotal: 0
+  property var inboxPage: []
+  property int inboxOffset: 0
+  property bool inboxPageReady: false
   property var queue: []
   property int queueTotal: 0
   property int userId: -1
@@ -69,6 +72,25 @@ Item {
 
   function refresh() {
     run(["status"], null, applyStatus)
+  }
+
+  function loadInboxPage(offset) {
+    var size = Math.max(3, Math.min(12, queueLimit))
+    var total = Math.max(inboxTotal, inboxCount)
+    var start = Math.max(0, Model.asInt(offset, 0))
+    if (total > 0 && start >= total)
+      start = Math.floor((total - 1) / size) * size
+    inboxOffset = start
+    run(["inbox", "--offset", String(start), "--limit", String(size)], null, function(data) {
+      if (!data || data.ok !== true) {
+        lastActionMessage = data && data.message ? String(data.message) : "Не удалось прочитать входящие."
+        return
+      }
+      inboxPage = sanitizeQueue(data.inbox)
+      inboxTotal = Math.max(inboxPage.length, Model.asInt(data.inboxTotal, inboxTotal))
+      inboxOffset = Math.max(0, Model.asInt(data.offset, start))
+      inboxPageReady = true
+    })
   }
 
   function saveCredentials(url, key) {
