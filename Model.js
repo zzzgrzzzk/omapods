@@ -23,6 +23,17 @@ function inboxRows(inbox, limit) {
   return queueRows(inbox, limit)
 }
 
+function formatClock(seconds) {
+  var total = Math.max(0, Math.floor(Number(seconds) || 0))
+  var hours = Math.floor(total / 3600)
+  var minutes = Math.floor((total % 3600) / 60)
+  var secs = total % 60
+  var mm = (hours > 0 && minutes < 10 ? "0" : "") + String(minutes)
+  var ss = (secs < 10 ? "0" : "") + String(secs)
+  if (hours > 0) return String(hours) + ":" + mm + ":" + ss
+  return String(minutes) + ":" + ss
+}
+
 function statusLabel(linkState) {
   switch (String(linkState || "")) {
     case "ready": return "Подключено"

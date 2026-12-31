@@ -4,7 +4,7 @@
   "name": "PinePods",
   "version": "0.1.0",
   "author": "pinepods",
-  "description": "Bar companion for a PinePods server: inbox count, queue, play next, and a way back into PinePods.",
+  "description": "Bar companion for a PinePods server: inbox playback, queue, and listening progress.",
   "kinds": ["service", "bar-widget"],
   "keepLoaded": true,
   "entryPoints": {

@@ -28,7 +28,13 @@ Item {
   property int userId: -1
   property bool playerAvailable: false
   property bool playerPlaying: false
+  property bool playerPaused: false
   property string playerIdentity: ""
+  property string playerTitle: ""
+  property string playerPodcast: ""
+  property int playerEpisodeId: -1
+  property real playerPosition: 0
+  property real playerDuration: 0
   property bool busy: false
   property string lastActionMessage: ""
 
@@ -103,10 +109,31 @@ Item {
     })
   }
 
-  function openEpisode(episodeId, isYoutube) {
-    run(["open-episode", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, function(data) {
-      lastActionMessage = data && data.message ? String(data.message) : "Не удалось открыть выпуск."
+  function playEpisode(episodeId, isYoutube) {
+    lastActionMessage = "Запускаю…"
+    run(["play", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, function(data) {
+      if (data && data.player) applyPlayer(data.player)
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось начать воспроизведение."
+      if (data && data.ok === true) refreshPlayer()
     })
+  }
+
+  function refreshPlayer() {
+    run(["player"], null, function(data) {
+      if (data && data.player) applyPlayer(data.player)
+    })
+  }
+
+  function resumeLocal() {
+    run(["resume"], null, function(data) {
+      if (data && data.player) applyPlayer(data.player)
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось продолжить."
+    })
+  }
+
+  function togglePlayback() {
+    if (playerPlaying) pauseLocal()
+    else if (playerPaused) resumeLocal()
   }
 
   function removeFromQueue(episodeId, isYoutube) {
@@ -123,7 +150,7 @@ Item {
     run(["pause"], null, function(data) {
       lastActionMessage = data && data.message ? String(data.message) : "Не удалось поставить паузу."
       if (data && data.player) applyPlayer(data.player)
-      else refresh()
+      else refreshPlayer()
     })
   }
 
@@ -151,7 +178,13 @@ Item {
     var p = player || ({})
     playerAvailable = p.available === true
     playerPlaying = p.playing === true
+    playerPaused = p.paused === true
     playerIdentity = Model.clip(p.identity || "", 80)
+    playerTitle = Model.clip(p.title || "", 200)
+    playerPodcast = Model.clip(p.podcast || "", 120)
+    playerEpisodeId = Model.asInt(p.episodeId, -1)
+    playerPosition = Math.max(0, Number(p.position) || 0)
+    playerDuration = Math.max(0, Number(p.duration) || 0)
   }
 
   function applyStatus(data) {
@@ -288,5 +321,13 @@ Item {
     running: true
     triggeredOnStart: true
     onTriggered: root.refresh()
+  }
+
+  Timer {
+    id: playerTimer
+    interval: 2000
+    repeat: true
+    running: root.playerAvailable || root.playerPlaying || root.playerPaused
+    onTriggered: root.refreshPlayer()
   }
 }

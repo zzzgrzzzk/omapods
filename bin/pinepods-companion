@@ -10,18 +10,28 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("PINEPODS_COMPANION_HOME", Path.home() / ".config" / "pinepods-companion"))
 CREDENTIALS_PATH = CONFIG_DIR / "credentials.json"
 PREFS_PATH = CONFIG_DIR / "config.json"
+RUNTIME_DIR = CONFIG_DIR / "runtime"
+PLAYER_PATH = RUNTIME_DIR / "player.json"
+PROXY_PATH = RUNTIME_DIR / "proxy.json"
+MPV_SOCKET = RUNTIME_DIR / "mpv.sock"
+PROGRESS_EVERY_SEC = 5
 MAX_BODY = 1_000_000
 TIMEOUT_SEC = 8
 MAX_QUEUE_RETURN = 20
@@ -459,10 +469,527 @@ def local_player_state() -> dict:
     }
 
 
+def ensure_runtime_dir() -> None:
+    ensure_private_dir()
+    RUNTIME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(RUNTIME_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def read_runtime(path: Path) -> dict:
+    try:
+        if not path.exists():
+            return {}
+        owner_only(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, HelperError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def pid_alive(pid: object) -> bool:
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if value <= 1:
+        return False
+    try:
+        os.kill(value, 0)
+    except OSError:
+        return False
+    return True
+
+
+def mpv_command(payload: dict) -> dict:
+    if not MPV_SOCKET.exists():
+        return {}
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(1.5)
+        sock.connect(str(MPV_SOCKET))
+        sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        raw = b""
+        while b"\n" not in raw and len(raw) < 8192:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            raw += chunk
+        sock.close()
+    except OSError:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8").splitlines()[0])
+    except (UnicodeDecodeError, json.JSONDecodeError, IndexError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def mpv_property(name: str):
+    data = mpv_command({"command": ["get_property", name]})
+    if data.get("error") != "success":
+        return None
+    return data.get("data")
+
+
+def our_player_running() -> bool:
+    state = read_runtime(PLAYER_PATH)
+    return pid_alive(state.get("mpvPid")) and MPV_SOCKET.exists()
+
+
+def playback_state() -> dict:
+    saved = read_runtime(PLAYER_PATH)
+    if our_player_running():
+        paused = mpv_property("pause")
+        position = mpv_property("time-pos")
+        duration = mpv_property("duration")
+        try:
+            position_n = max(0.0, float(position))
+        except (TypeError, ValueError):
+            position_n = max(0.0, float(saved.get("position") or 0))
+        try:
+            duration_n = max(0.0, float(duration))
+        except (TypeError, ValueError):
+            duration_n = max(0.0, float(saved.get("duration") or 0))
+        playing = paused is False
+        return {
+            "available": True,
+            "playing": playing,
+            "paused": paused is True,
+            "identity": "mpv",
+            "title": clip(saved.get("title"), 200),
+            "podcast": clip(saved.get("podcast"), 120),
+            "episodeId": saved.get("episodeId"),
+            "isYoutube": saved.get("isYoutube") is True,
+            "position": round(position_n, 1),
+            "duration": round(duration_n, 1),
+        }
+    fallback = local_player_state()
+    fallback.update({"paused": False, "title": "", "podcast": "", "episodeId": None, "isYoutube": False, "position": 0, "duration": 0})
+    return fallback
+
+
+def fetch_episode_metadata(base: str, key: str, user_id: int, episode_id: int, youtube: bool) -> dict:
+    status, body = request_json(
+        "POST",
+        api_url(base, "/api/data/get_episode_metadata"),
+        key,
+        {"episode_id": episode_id, "user_id": user_id, "is_youtube": youtube, "person_episode": False},
+    )
+    require_ok(status, body, "Сервер не вернул выпуск.")
+    episode = body.get("episode") if isinstance(body, dict) else None
+    if isinstance(episode, list):
+        episode = episode[0] if episode else None
+    if not isinstance(episode, dict):
+        raise HelperError("error", "Сервер не вернул выпуск.")
+    return episode
+
+
+def listen_start(episode: dict) -> float:
+    if episode.get("completed") is True:
+        return 0.0
+    try:
+        position = float(episode.get("listenduration") or 0)
+    except (TypeError, ValueError):
+        position = 0.0
+    try:
+        duration = float(episode.get("episodeduration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if position < 1:
+        return 0.0
+    if duration > 0 and position >= max(0.0, duration - 5):
+        return 0.0
+    return position
+
+
+def report_progress(position: float, finished: bool = False) -> None:
+    saved = read_runtime(PLAYER_PATH)
+    try:
+        episode_id = int(saved.get("episodeId"))
+    except (TypeError, ValueError):
+        return
+    youtube = saved.get("isYoutube") is True
+    try:
+        duration = float(saved.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    previous = 0.0
+    try:
+        previous = float(saved.get("reportedPosition") or 0)
+    except (TypeError, ValueError):
+        previous = 0.0
+    listened = max(0.0, position - previous) if position >= previous else 0.0
+    try:
+        base, key = load_credentials()
+        user_id = fetch_user_id(base, key)
+    except HelperError:
+        return
+    payload = {
+        "client": "desktop",
+        "updates": [
+            {
+                "episode_id": episode_id,
+                "is_youtube": youtube,
+                "position": position,
+                "listened": listened,
+                "duration": duration if duration > 0 else None,
+                "finished": finished,
+            }
+        ],
+    }
+    status, _body = request_json("POST", api_url(base, "/api/data/progress"), key, payload)
+    if status < 200 or status >= 300:
+        request_json(
+            "POST",
+            api_url(base, "/api/data/record_listen_duration"),
+            key,
+            {
+                "episode_id": episode_id,
+                "user_id": user_id,
+                "listen_duration": position,
+                "is_youtube": youtube,
+                "episode_duration": duration if duration > 0 else None,
+            },
+        )
+    saved["reportedPosition"] = position
+    saved["position"] = position
+    write_private_json(PLAYER_PATH, saved)
+
+
+def mpris_pause_playing() -> None:
+    gdbus = shutil.which("gdbus")
+    if not gdbus:
+        return
+    for name in _session_bus_names():
+        status = _mpris_get(name, "org.mpris.MediaPlayer2.Player", "PlaybackStatus")
+        if str(status) != "Playing":
+            continue
+        try:
+            subprocess.check_output(
+                [
+                    gdbus,
+                    "call",
+                    "--session",
+                    "--dest",
+                    name,
+                    "--object-path",
+                    "/org/mpris/MediaPlayer2",
+                    "--method",
+                    "org.mpris.MediaPlayer2.Player.Pause",
+                ],
+                text=True,
+                timeout=2,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+
+def pause_our_player(save: bool = True) -> bool:
+    if not our_player_running():
+        return False
+    mpv_command({"command": ["set_property", "pause", True]})
+    if save:
+        position = mpv_property("time-pos")
+        try:
+            report_progress(max(0.0, float(position)))
+        except (TypeError, ValueError):
+            pass
+    return True
+
+
+def stop_our_player(save: bool = True) -> None:
+    if our_player_running():
+        position = mpv_property("time-pos")
+        pause_our_player(save=False)
+        if save:
+            try:
+                report_progress(max(0.0, float(position or 0)))
+            except (TypeError, ValueError):
+                pass
+        mpv_command({"command": ["quit"]})
+        state = read_runtime(PLAYER_PATH)
+        pid = state.get("mpvPid")
+        if pid_alive(pid):
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except (OSError, TypeError, ValueError):
+                pass
+    try:
+        MPV_SOCKET.unlink()
+    except OSError:
+        pass
+
+
+class StreamRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme not in ("http", "https"):
+            raise HelperError("unreachable", "Сервер перенаправил поток на недопустимый адрес.")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_host = urllib.parse.urlparse(req.full_url).hostname
+        if parsed.hostname != old_host:
+            redirected.headers.pop("Api-key", None)
+            redirected.headers.pop("Api-Key", None)
+            redirected.unredirected_hdrs.pop("Api-key", None)
+            redirected.unredirected_hdrs.pop("Api-Key", None)
+        return redirected
+
+
+def open_upstream(url: str, key: str | None, range_header: str | None):
+    headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+    if key:
+        headers["Api-Key"] = key
+    if range_header:
+        headers["Range"] = range_header
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(StreamRedirect)
+    return opener.open(req, timeout=30)
+
+
+def proxy_upstream(episode_id: int, youtube: bool, range_header: str | None):
+    base, key = load_credentials()
+    user_id = fetch_user_id(base, key)
+    stream = api_url(
+        base,
+        f"/api/data/stream/{episode_id}",
+        {"api_key": key, "user_id": user_id, "type": "youtube" if youtube else "podcast"},
+    )
+    try:
+        return open_upstream(stream, key, range_header)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 405, 501):
+            raise
+    episode = fetch_episode_metadata(base, key, user_id, episode_id, youtube)
+    media = str(episode.get("episodeurl") or "").strip()
+    parsed = urllib.parse.urlparse(media)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HelperError("error", "У выпуска нет адреса для прослушивания.")
+    return open_upstream(media, None, range_header)
+
+
+class ProxyHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def do_GET(self):
+        proxy = read_runtime(PROXY_PATH)
+        token = str(proxy.get("token") or "")
+        parsed = urllib.parse.urlparse(self.path)
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) != 3 or parts[0] != token or parts[1] != "episode":
+            self.send_error(404)
+            return
+        try:
+            episode_id = int(parts[2])
+        except ValueError:
+            self.send_error(404)
+            return
+        youtube = urllib.parse.parse_qs(parsed.query).get("youtube", ["0"])[0] in ("1", "true")
+        try:
+            upstream = proxy_upstream(episode_id, youtube, self.headers.get("Range"))
+        except Exception:
+            self.send_error(502)
+            return
+        try:
+            status = getattr(upstream, "status", 200)
+            self.send_response(status)
+            for header in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                value = upstream.headers.get(header)
+                if value:
+                    self.send_header(header, value)
+            self.end_headers()
+            while True:
+                chunk = upstream.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        finally:
+            upstream.close()
+
+
+def ensure_proxy() -> dict:
+    ensure_runtime_dir()
+    current = read_runtime(PROXY_PATH)
+    if pid_alive(current.get("pid")) and current.get("port") and current.get("token"):
+        return current
+    token = secrets.token_urlsafe(18)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    port = int(server.server_address[1])
+    write_private_json(PROXY_PATH, {"pid": 0, "port": port, "token": token})
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setsid()
+        except OSError:
+            pass
+        try:
+            devnull = os.open(os.devnull, os.O_RDWR)
+            os.dup2(devnull, 0)
+            os.dup2(devnull, 1)
+            os.dup2(devnull, 2)
+            if devnull > 2:
+                os.close(devnull)
+        except OSError:
+            pass
+        server.serve_forever()
+        os._exit(0)
+    server.server_close()
+    payload = {"pid": pid, "port": port, "token": token}
+    write_private_json(PROXY_PATH, payload)
+    time.sleep(0.15)
+    return payload
+
+
+def local_play_url(proxy: dict, episode_id: int, youtube: bool) -> str:
+    url = f"http://127.0.0.1:{int(proxy['port'])}/{proxy['token']}/episode/{episode_id}"
+    if youtube:
+        url += "?youtube=1"
+    return url
+
+
+def wait_for_mpv(timeout: float = 4.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if MPV_SOCKET.exists() and mpv_property("idle-active") is not None:
+            return True
+        time.sleep(0.1)
+    return MPV_SOCKET.exists()
+
+
+def start_watcher() -> None:
+    state = read_runtime(PLAYER_PATH)
+    if pid_alive(state.get("watchPid")):
+        return
+    helper = str(Path(__file__).resolve())
+    proc = subprocess.Popen(
+        [sys.executable, helper, "watch-progress"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    state["watchPid"] = proc.pid
+    write_private_json(PLAYER_PATH, state)
+
+
+def cmd_watch_progress() -> int:
+    while our_player_running():
+        paused = mpv_property("pause")
+        position = mpv_property("time-pos")
+        duration = mpv_property("duration")
+        saved = read_runtime(PLAYER_PATH)
+        try:
+            if duration is not None:
+                saved["duration"] = float(duration)
+            if position is not None:
+                saved["position"] = float(position)
+            write_private_json(PLAYER_PATH, saved)
+        except (TypeError, ValueError, HelperError):
+            pass
+        if paused is False and position is not None:
+            try:
+                report_progress(max(0.0, float(position)))
+            except (TypeError, ValueError):
+                pass
+        time.sleep(PROGRESS_EVERY_SEC)
+    saved = read_runtime(PLAYER_PATH)
+    try:
+        report_progress(max(0.0, float(saved.get("position") or 0)), finished=False)
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def cmd_play(args: argparse.Namespace) -> int:
+    try:
+        episode_id, youtube = _episode_args(args)
+        if not shutil.which("mpv"):
+            return fail("error", "На этом компьютере нет mpv, поэтому выпуск нечем проиграть.")
+        base, key = load_credentials()
+        user_id = fetch_user_id(base, key)
+        episode = fetch_episode_metadata(base, key, user_id, episode_id, youtube)
+        start_at = listen_start(episode)
+        try:
+            duration = float(episode.get("episodeduration") or 0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        current = playback_state()
+        same = current.get("episodeId") == episode_id and current.get("isYoutube") is youtube and our_player_running()
+        if same and current.get("paused"):
+            mpv_command({"command": ["set_property", "pause", False]})
+            emit({"ok": True, "state": "playing", "message": "Продолжаю", "player": playback_state()})
+            return 0
+        if current.get("playing"):
+            pause_our_player(save=True)
+            mpris_pause_playing()
+        if our_player_running() and not same:
+            stop_our_player(save=True)
+        proxy = ensure_proxy()
+        ensure_runtime_dir()
+        try:
+            MPV_SOCKET.unlink()
+        except OSError:
+            pass
+        media = local_play_url(proxy, episode_id, youtube)
+        mpv = shutil.which("mpv")
+        command = [
+            mpv,
+            "--no-video",
+            "--audio-display=no",
+            "--really-quiet",
+            "--force-window=no",
+            "--no-terminal",
+            f"--input-ipc-server={MPV_SOCKET}",
+            f"--start={start_at:.3f}",
+            "--pause=no",
+            media,
+        ]
+        proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        write_private_json(
+            PLAYER_PATH,
+            {
+                "episodeId": episode_id,
+                "isYoutube": youtube,
+                "title": clip(episode.get("episodetitle")),
+                "podcast": clip(episode.get("podcastname"), 120),
+                "duration": duration,
+                "position": start_at,
+                "reportedPosition": start_at,
+                "mpvPid": proc.pid,
+            },
+        )
+        if not wait_for_mpv():
+            stop_our_player(save=False)
+            return fail("error", "Плеер не запустился.")
+        start_watcher()
+    except HelperError as exc:
+        return fail(exc.state if exc.state != "missing_api" else "error", exc.message)
+    emit({"ok": True, "state": "playing", "message": "Играет", "player": playback_state()})
+    return 0
+
+
+def cmd_player() -> int:
+    emit({"ok": True, "state": "ready", "player": playback_state()})
+    return 0
+
+
+def cmd_resume() -> int:
+    if not our_player_running():
+        return fail("error", "Сейчас нечего продолжать.")
+    mpv_command({"command": ["set_property", "pause", False]})
+    emit({"ok": True, "state": "playing", "message": "Продолжаю", "player": playback_state()})
+    return 0
+
+
 def cmd_status() -> int:
     view = public_credentials_view()
     prefs = load_prefs()
-    player = local_player_state()
+    player = playback_state()
     base_payload = {
         "ok": False,
         "serverUrl": view.get("serverUrl", ""),
@@ -711,34 +1238,15 @@ def cmd_open() -> int:
 
 
 def cmd_pause() -> int:
+    if pause_our_player(save=True):
+        emit({"ok": True, "state": "paused", "message": "Пауза", "player": playback_state()})
+        return 0
     player = local_player_state()
     if not player.get("available") or not player.get("playing"):
-        emit({"ok": True, "state": "idle", "message": "Сейчас на этом компьютере ничего из PinePods не играет.", "player": player})
+        emit({"ok": True, "state": "idle", "message": "Сейчас ничего не играет.", "player": playback_state()})
         return 0
-    gdbus = shutil.which("gdbus")
-    bus_name = str(player.get("busName") or "")
-    if not gdbus or not bus_name.startswith("org.mpris.MediaPlayer2."):
-        return fail("error", "Не удалось поставить паузу.")
-    try:
-        subprocess.check_output(
-            [
-                gdbus,
-                "call",
-                "--session",
-                "--dest",
-                bus_name,
-                "--object-path",
-                "/org/mpris/MediaPlayer2",
-                "--method",
-                "org.mpris.MediaPlayer2.Player.Pause",
-            ],
-            text=True,
-            timeout=2,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return fail("error", "Не удалось поставить паузу.")
-    emit({"ok": True, "state": "paused", "message": "Пауза", "player": local_player_state()})
+    mpris_pause_playing()
+    emit({"ok": True, "state": "paused", "message": "Пауза", "player": playback_state()})
     return 0
 
 
@@ -774,6 +1282,13 @@ def build_parser() -> argparse.ArgumentParser:
     open_keys = sub.add_parser("open-keys")
     open_keys.add_argument("--print", action="store_true")
     sub.add_parser("pause")
+    sub.add_parser("resume")
+    sub.add_parser("player")
+    sub.add_parser("watch-progress")
+    sub.add_parser("proxy")
+    play = sub.add_parser("play")
+    play.add_argument("--episode-id", required=True)
+    play.add_argument("--youtube", default="0")
     for name in ("bump", "remove", "queue-next"):
         item = sub.add_parser(name)
         item.add_argument("--episode-id", required=True)
@@ -810,6 +1325,18 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_open_keys(print_only=bool(args.print))
     if args.command == "pause":
         return cmd_pause()
+    if args.command == "resume":
+        return cmd_resume()
+    if args.command == "player":
+        return cmd_player()
+    if args.command == "play":
+        return cmd_play(args)
+    if args.command == "watch-progress":
+        return cmd_watch_progress()
+    if args.command == "proxy":
+        ensure_proxy()
+        emit({"ok": True, "state": "ready"})
+        return 0
     if args.command == "set-notify":
         return cmd_set_notify(args)
     if args.command == "notify":

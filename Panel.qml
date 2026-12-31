@@ -111,7 +111,7 @@ Panel {
       onTextKey: function(t) {
         if (!root.service) return
         if (t === "r" || t === "R") root.service.refresh()
-        if (t === "o" || t === "O") root.service.openPinepods()
+        if (t === " " || t === "k" || t === "K") root.service.togglePlayback()
       }
 
       Flickable {
@@ -291,6 +291,81 @@ Panel {
             }
           }
 
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.service && root.service.playerAvailable === true && (root.service.playerTitle !== "" || root.service.playerPlaying || root.service.playerPaused)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.service && root.service.playerPlaying ? "Сейчас играет" : "Пауза"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              renderType: Text.NativeRendering
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.service ? (root.service.playerTitle || "Без названия") : ""
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: root.service ? String(root.service.playerPodcast || "") : ""
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+              renderType: Text.NativeRendering
+            }
+
+            Rectangle {
+              width: parent.width
+              height: Style.space(6)
+              radius: Style.space(3)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+
+              Rectangle {
+                height: parent.height
+                radius: parent.radius
+                width: {
+                  if (!root.service || root.service.playerDuration <= 0) return 0
+                  return Math.max(0, Math.min(parent.width, parent.width * (root.service.playerPosition / root.service.playerDuration)))
+                }
+                color: root.foreground
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.service ? (Model.formatClock(root.service.playerPosition) + " / " + Model.formatClock(root.service.playerDuration)) : ""
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              renderType: Text.NativeRendering
+            }
+
+            Button {
+              text: root.service && root.service.playerPlaying ? "Пауза" : "Продолжить"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: if (root.service) root.service.togglePlayback()
+            }
+          }
+
           Text {
             width: parent.width
             visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true
@@ -349,21 +424,21 @@ Panel {
                 spacing: Style.space(6)
 
                 Button {
+                  text: "Играть"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  bordered: true
+                  onClicked: if (root.service) root.service.playEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                }
+
+                Button {
                   text: "Играть следующим"
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   fontSize: Style.font.caption
                   bordered: true
                   onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
-                }
-
-                Button {
-                  text: "Открыть"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  bordered: true
-                  onClicked: if (root.service) root.service.openEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
                 }
               }
             }
@@ -463,20 +538,12 @@ Panel {
             spacing: Style.space(6)
 
             Button {
-              text: "Открыть PinePods"
+              text: "Сайт"
               foreground: root.foreground
               fontFamily: root.fontFamily
+              fontSize: Style.font.caption
               bordered: true
               onClicked: if (root.service) root.service.openPinepods()
-            }
-
-            Button {
-              visible: root.service && root.service.playerPlaying === true
-              text: "Пауза"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              bordered: true
-              onClicked: if (root.service) root.service.pauseLocal()
             }
 
             Button {

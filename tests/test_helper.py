@@ -85,6 +85,17 @@ class FakePinepods(BaseHTTPRequestHandler):
                 return
             self._send(200, {"count": 4})
             return
+        if self.path.startswith("/api/data/stream/"):
+            self._send(404, {"detail": "not downloaded"})
+            return
+        if self.path.startswith("/media.mp3"):
+            body = b"ID3fake-audio"
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/api/data/inbox"):
             if self.inbox_mode == "missing":
                 self._send(404, {"detail": "missing"})
@@ -128,6 +139,31 @@ class FakePinepods(BaseHTTPRequestHandler):
             if body.get("user_id") != 7 or "episode_id" not in body or body.get("position") != "top":
                 self._send(400, {"detail": "bad"})
                 return
+            self._send(200, {"detail": "ok"})
+            return
+        if self.path == "/api/data/get_episode_metadata":
+            body = json.loads(raw.decode("utf-8"))
+            if body.get("user_id") != 7 or "episode_id" not in body:
+                self._send(400, {"detail": "bad"})
+                return
+            host = self.headers.get("Host")
+            self._send(
+                200,
+                {
+                    "episode": {
+                        "episodeid": body.get("episode_id"),
+                        "episodetitle": "Playable episode",
+                        "podcastname": "Inbox Show",
+                        "episodeduration": 120,
+                        "listenduration": 15,
+                        "completed": False,
+                        "is_youtube": bool(body.get("is_youtube")),
+                        "episodeurl": f"http://{host}/media.mp3",
+                    }
+                },
+            )
+            return
+        if self.path in ("/api/data/progress", "/api/data/record_listen_duration"):
             self._send(200, {"detail": "ok"})
             return
         if self.path in ("/api/data/queue_bump", "/api/data/remove_queued_pod"):
@@ -258,6 +294,74 @@ class HelperTests(unittest.TestCase):
         code, payload = self.run_helper(["remove", "--episode-id", "2", "--youtube", "0"])
         self.assertEqual(code, 0)
         self.assertTrue(payload["ok"])
+
+    def test_play_uses_local_player_without_exposing_key(self):
+        fake_bin = self.home / "bin"
+        fake_bin.mkdir()
+        mpv = fake_bin / "mpv"
+        mpv.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, socket, sys, time\n"
+            "args = sys.argv[1:]\n"
+            "open(os.environ['PINEPODS_FAKE_MPV_ARGS'], 'w', encoding='utf-8').write('\\n'.join(args))\n"
+            "sock_path = ''\n"
+            "for arg in args:\n"
+            "    if arg.startswith('--input-ipc-server='):\n"
+            "        sock_path = arg.split('=', 1)[1]\n"
+            "if os.path.exists(sock_path):\n"
+            "    os.unlink(sock_path)\n"
+            "server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "server.bind(sock_path)\n"
+            "server.listen(5)\n"
+            "server.settimeout(0.2)\n"
+            "paused = False\n"
+            "end = time.time() + 8\n"
+            "while time.time() < end:\n"
+            "    try:\n"
+            "        conn, _ = server.accept()\n"
+            "    except socket.timeout:\n"
+            "        continue\n"
+            "    data = conn.recv(4096).decode('utf-8')\n"
+            "    reply = {'error': 'success', 'data': None}\n"
+            "    if 'pause' in data and 'set_property' in data:\n"
+            "        paused = 'true' in data\n"
+            "        reply['data'] = paused\n"
+            "    elif '\"pause\"' in data:\n"
+            "        reply['data'] = paused\n"
+            "    elif 'time-pos' in data:\n"
+            "        reply['data'] = 16.5\n"
+            "    elif 'duration' in data:\n"
+            "        reply['data'] = 120\n"
+            "    elif 'idle-active' in data:\n"
+            "        reply['data'] = False\n"
+            "    elif 'quit' in data:\n"
+            "        conn.sendall((json.dumps(reply) + '\\n').encode())\n"
+            "        conn.close()\n"
+            "        break\n"
+            "    conn.sendall((json.dumps(reply) + '\\n').encode())\n"
+            "    conn.close()\n",
+            encoding="utf-8",
+        )
+        mpv.chmod(0o755)
+        args_path = self.home / "mpv-args.txt"
+        self.env["PATH"] = str(fake_bin) + os.pathsep + self.env.get("PATH", "")
+        self.env["PINEPODS_FAKE_MPV_ARGS"] = str(args_path)
+        self.save()
+        code, payload = self.run_helper(["play", "--episode-id", "11", "--youtube", "0"])
+        self.assertEqual(code, 0, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["player"]["title"], "Playable episode")
+        self.assertNotIn(API_KEY, json.dumps(payload))
+        recorded = args_path.read_text(encoding="utf-8")
+        self.assertNotIn(API_KEY, recorded)
+        self.assertIn("127.0.0.1", recorded)
+        self.assertIn("--start=15.000", recorded)
+        code, player = self.run_helper(["player"])
+        self.assertEqual(code, 0)
+        self.assertTrue(player["player"]["available"])
+        self.assertNotIn(API_KEY, json.dumps(player))
+        # stop fake mpv
+        subprocess.run(["pkill", "-f", str(mpv)], check=False)
 
     def test_queue_next_and_open_episode(self):
         self.save()
