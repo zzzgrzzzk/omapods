@@ -21,6 +21,8 @@ Item {
   property bool notifyInbox: false
   property bool inboxSupported: false
   property int inboxCount: 0
+  property var inbox: []
+  property int inboxTotal: 0
   property var queue: []
   property int queueTotal: 0
   property int userId: -1
@@ -44,7 +46,7 @@ Item {
     return decodeURIComponent(raw.replace(/^file:\/\//, ""))
   }
 
-  readonly property string firstTitle: queue.length > 0 ? String(queue[0].title || "") : ""
+  readonly property string firstTitle: inbox.length > 0 ? String(inbox[0].title || "") : (queue.length > 0 ? String(queue[0].title || "") : "")
 
   function configure(nextSettings) {
     var s = nextSettings || ({})
@@ -87,6 +89,24 @@ Item {
 
   function playNext(episodeId, isYoutube) {
     run(["bump", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, afterMutation)
+  }
+
+  function queueNext(episodeId, isYoutube) {
+    lastActionMessage = "Ставлю следующим…"
+    run(["queue-next", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, function(data) {
+      if (!data || data.ok !== true) {
+        lastActionMessage = data && data.message ? String(data.message) : "Сервер не принял выпуск в очередь."
+        return
+      }
+      lastActionMessage = "Поставлено следующим"
+      refresh()
+    })
+  }
+
+  function openEpisode(episodeId, isYoutube) {
+    run(["open-episode", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, function(data) {
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось открыть выпуск."
+    })
   }
 
   function removeFromQueue(episodeId, isYoutube) {
@@ -151,6 +171,8 @@ Item {
       userId = Model.asInt(data.userId, -1)
       inboxSupported = data.inboxSupported === true
       inboxCount = inboxSupported ? Math.max(0, Model.asInt(data.inboxCount, 0)) : 0
+      inbox = inboxSupported ? sanitizeQueue(data.inbox) : []
+      inboxTotal = inboxSupported ? Math.max(inbox.length, Model.asInt(data.inboxTotal, inboxCount)) : 0
       queue = sanitizeQueue(data.queue)
       queueTotal = Math.max(queue.length, Model.asInt(data.queueTotal, queue.length))
       maybeNotifyInbox()
@@ -163,6 +185,8 @@ Item {
     if (linkState !== "ready") {
       queue = []
       queueTotal = 0
+      inbox = []
+      inboxTotal = 0
       inboxSupported = false
       inboxCount = 0
     }
@@ -181,6 +205,7 @@ Item {
         title: Model.clip(row.title || "", 200),
         podcast: Model.clip(row.podcast || "", 120),
         isYoutube: row.isYoutube === true,
+        queued: row.queued === true,
         queuePosition: row.queuePosition
       })
     }

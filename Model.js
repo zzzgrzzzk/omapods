@@ -19,6 +19,10 @@ function queueRows(queue, limit) {
   return list.slice(0, cap)
 }
 
+function inboxRows(inbox, limit) {
+  return queueRows(inbox, limit)
+}
+
 function statusLabel(linkState) {
   switch (String(linkState || "")) {
     case "ready": return "Подключено"

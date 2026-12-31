@@ -21,6 +21,8 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property int queueLimit: Math.max(3, Math.min(12, Number(setting("queueLimit", service && service.queueLimit ? service.queueLimit : 6)) || 6))
   readonly property var queueRows: service ? Model.queueRows(service.queue, queueLimit) : []
+  readonly property var inboxRows: service ? Model.inboxRows(service.inbox, queueLimit) : []
+  readonly property bool showQueue: root.service && root.service.linkState === "ready" && (root.queueRows.length > 0 || root.service.inboxSupported !== true)
   readonly property bool needsSetup: !service || service.linkState === "missing_key" || service.linkState === "bad_key" || service.linkState === "bad_url" || service.hasKey !== true
   readonly property bool editing: urlField.activeFocus || keyField.activeFocus
 
@@ -291,13 +293,9 @@ Panel {
 
           Text {
             width: parent.width
-            visible: root.service && root.service.linkState === "ready"
+            visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true
             textFormat: Text.PlainText
-            text: {
-              if (!root.service) return ""
-              if (root.service.inboxSupported) return "Входящие: " + root.service.inboxCount
-              return "На этом сервере нет входящих. Очередь доступна."
-            }
+            text: "Входящие: " + (root.service ? root.service.inboxCount : 0)
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -306,7 +304,85 @@ Panel {
 
           Text {
             width: parent.width
-            visible: root.service && root.service.linkState === "ready"
+            visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true && root.service.inboxCount === 0
+            textFormat: Text.PlainText
+            text: "Входящие пусты"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            renderType: Text.NativeRendering
+          }
+
+          Repeater {
+            model: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true ? root.inboxRows : []
+
+            Column {
+              id: inboxItem
+              required property var modelData
+              width: column.width
+              spacing: Style.space(4)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: inboxItem.modelData.title || "Без названия"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideRight
+                renderType: Text.NativeRendering
+              }
+
+              Text {
+                width: parent.width
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: inboxItem.modelData.podcast || ""
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                renderType: Text.NativeRendering
+              }
+
+              Row {
+                spacing: Style.space(6)
+
+                Button {
+                  text: "Играть следующим"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  bordered: true
+                  onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                }
+
+                Button {
+                  text: "Открыть"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  bordered: true
+                  onClicked: if (root.service) root.service.openEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                }
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true && root.service.inboxTotal > root.inboxRows.length
+            textFormat: Text.PlainText
+            text: "Ещё во входящих: " + (root.service.inboxTotal - root.inboxRows.length)
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            renderType: Text.NativeRendering
+          }
+
+          Text {
+            width: parent.width
+            visible: root.showQueue
             textFormat: Text.PlainText
             text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
             color: root.dim
@@ -317,7 +393,7 @@ Panel {
           }
 
           Repeater {
-            model: root.service && root.service.linkState === "ready" ? root.queueRows : []
+            model: root.showQueue ? root.queueRows : []
 
             Column {
               id: queueItem
@@ -374,7 +450,7 @@ Panel {
 
           Text {
             width: parent.width
-            visible: root.service && root.service.queueTotal > root.queueRows.length
+            visible: root.showQueue && root.service.queueTotal > root.queueRows.length
             textFormat: Text.PlainText
             text: "Ещё в очереди: " + (root.service.queueTotal - root.queueRows.length)
             color: root.dim

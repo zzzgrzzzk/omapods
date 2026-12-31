@@ -85,6 +85,36 @@ class FakePinepods(BaseHTTPRequestHandler):
                 return
             self._send(200, {"count": 4})
             return
+        if self.path.startswith("/api/data/inbox"):
+            if self.inbox_mode == "missing":
+                self._send(404, {"detail": "missing"})
+                return
+            if not self._key_ok():
+                self._send(401, {"detail": "no"})
+                return
+            self._send(
+                200,
+                {
+                    "total": 4,
+                    "episodes": [
+                        {
+                            "episodetitle": "<b>Inbox newest</b>",
+                            "podcastname": "Inbox Show",
+                            "episodeid": 11,
+                            "is_youtube": False,
+                            "queued": False,
+                        },
+                        {
+                            "episodetitle": "Inbox older",
+                            "podcastname": "Other Show",
+                            "episodeid": 10,
+                            "is_youtube": True,
+                            "queued": True,
+                        },
+                    ],
+                },
+            )
+            return
         self._send(404, {"detail": "no"})
 
     def do_POST(self):
@@ -92,6 +122,13 @@ class FakePinepods(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if not self._key_ok():
             self._send(401, {"detail": "no"})
+            return
+        if self.path == "/api/data/queue_pod":
+            body = json.loads(raw.decode("utf-8"))
+            if body.get("user_id") != 7 or "episode_id" not in body or body.get("position") != "top":
+                self._send(400, {"detail": "bad"})
+                return
+            self._send(200, {"detail": "ok"})
             return
         if self.path in ("/api/data/queue_bump", "/api/data/remove_queued_pod"):
             body = json.loads(raw.decode("utf-8"))
@@ -182,6 +219,10 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(status["userId"], 7)
         self.assertTrue(status["inboxSupported"])
         self.assertEqual(status["inboxCount"], 4)
+        self.assertEqual(status["inboxTotal"], 4)
+        self.assertEqual(status["inbox"][0]["episodeId"], 11)
+        self.assertEqual(status["inbox"][0]["title"], "<b>Inbox newest</b>")
+        self.assertEqual(status["inbox"][0]["podcast"], "Inbox Show")
         self.assertEqual(status["queue"][0]["episodeId"], 1)
         self.assertEqual(status["queue"][0]["title"], "First episode")
         self.assertNotIn("apiKey", status)
@@ -206,6 +247,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(payload["inboxSupported"])
         self.assertIsNone(payload["inboxCount"])
+        self.assertEqual(payload["inbox"], [])
         self.assertEqual(payload["queueTotal"], 2)
 
     def test_bump_and_remove(self):
@@ -216,6 +258,16 @@ class HelperTests(unittest.TestCase):
         code, payload = self.run_helper(["remove", "--episode-id", "2", "--youtube", "0"])
         self.assertEqual(code, 0)
         self.assertTrue(payload["ok"])
+
+    def test_queue_next_and_open_episode(self):
+        self.save()
+        code, payload = self.run_helper(["queue-next", "--episode-id", "11", "--youtube", "0"])
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["ok"])
+        code, payload = self.run_helper(["open-episode", "--episode-id", "10", "--youtube", "1", "--print"])
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["url"], self.base + "/episode?episode_id=10&youtube=true")
+        self.assertNotIn(API_KEY, payload["url"])
 
     def test_notify_defaults_off(self):
         code, payload = self.run_helper(["status"])

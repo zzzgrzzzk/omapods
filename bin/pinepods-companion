@@ -25,6 +25,7 @@ PREFS_PATH = CONFIG_DIR / "config.json"
 MAX_BODY = 1_000_000
 TIMEOUT_SEC = 8
 MAX_QUEUE_RETURN = 20
+MAX_INBOX_RETURN = 12
 MAX_TITLE = 200
 MAX_URL = 2048
 MAX_KEY = 512
@@ -284,6 +285,53 @@ def fetch_queue(base: str, key: str, user_id: int) -> list[dict]:
     return cleaned
 
 
+def sanitize_episode(item: dict) -> dict | None:
+    try:
+        episode_id = int(item.get("episodeid"))
+    except (TypeError, ValueError):
+        return None
+    if episode_id < 0:
+        return None
+    return {
+        "episodeId": episode_id,
+        "title": clip(item.get("episodetitle")),
+        "podcast": clip(item.get("podcastname"), 120),
+        "isYoutube": bool(item.get("is_youtube")),
+        "queued": bool(item.get("queued")),
+    }
+
+
+def fetch_inbox(base: str, key: str, limit: int = MAX_INBOX_RETURN) -> tuple[bool, list[dict], int | None]:
+    status, body = request_json(
+        "GET",
+        api_url(base, "/api/data/inbox", {"limit": max(1, min(50, limit)), "sort": "newest"}),
+        key,
+    )
+    if status in (404, 405, 501):
+        return False, [], None
+    if status in (401, 403):
+        raise HelperError("bad_key", "Ключ не принят.", status)
+    if status < 200 or status >= 300:
+        return False, [], None
+    rows = body.get("episodes") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return False, [], None
+    cleaned = []
+    for item in rows[:200]:
+        if not isinstance(item, dict):
+            continue
+        row = sanitize_episode(item)
+        if row:
+            cleaned.append(row)
+    total = None
+    if isinstance(body, dict):
+        try:
+            total = max(0, int(body.get("total")))
+        except (TypeError, ValueError):
+            total = len(cleaned)
+    return True, cleaned, total
+
+
 def fetch_inbox_count(base: str, key: str) -> tuple[bool, int | None]:
     status, body = request_json("GET", api_url(base, "/api/data/inbox/count"), key)
     if status in (404, 405, 501):
@@ -422,6 +470,8 @@ def cmd_status() -> int:
         "notifyInbox": prefs["notifyInbox"],
         "inboxSupported": False,
         "inboxCount": None,
+        "inbox": [],
+        "inboxTotal": 0,
         "queue": [],
         "queueTotal": 0,
         "userId": None,
@@ -434,6 +484,15 @@ def cmd_status() -> int:
         user_id = fetch_user_id(base, key)
         queue = fetch_queue(base, key, user_id)
         inbox_supported, inbox_count = fetch_inbox_count(base, key)
+        inbox_rows: list[dict] = []
+        inbox_total = inbox_count
+        if inbox_supported:
+            listed, inbox_rows, listed_total = fetch_inbox(base, key)
+            if listed:
+                if listed_total is not None:
+                    inbox_total = listed_total
+            else:
+                inbox_rows = []
     except HelperError as exc:
         extra = dict(base_payload)
         extra.pop("ok", None)
@@ -449,7 +508,9 @@ def cmd_status() -> int:
             "notifyInbox": prefs["notifyInbox"],
             "userId": user_id,
             "inboxSupported": inbox_supported,
-            "inboxCount": inbox_count,
+            "inboxCount": inbox_count if inbox_count is not None else inbox_total,
+            "inbox": inbox_rows[:MAX_INBOX_RETURN],
+            "inboxTotal": inbox_total if inbox_total is not None else len(inbox_rows),
             "queue": queue[:MAX_QUEUE_RETURN],
             "queueTotal": len(queue),
             "player": player,
@@ -505,21 +566,75 @@ def _episode_args(args: argparse.Namespace) -> tuple[int, bool]:
     return episode_id, youtube
 
 
-def cmd_queue_action(args: argparse.Namespace, path: str) -> int:
+def cmd_queue_action(args: argparse.Namespace, path: str, extra: dict | None = None) -> int:
     try:
         episode_id, youtube = _episode_args(args)
         base, key = load_credentials()
         user_id = fetch_user_id(base, key)
+        payload = {"episode_id": episode_id, "user_id": user_id, "is_youtube": youtube}
+        if extra:
+            payload.update(extra)
         status, body = request_json(
             "POST",
             api_url(base, path),
             key,
-            {"episode_id": episode_id, "user_id": user_id, "is_youtube": youtube},
+            payload,
         )
         require_ok(status, body, "Сервер не принял изменение очереди.")
     except HelperError as exc:
         return fail(exc.state if exc.state != "missing_api" else "error", exc.message)
     emit({"ok": True, "state": "ready", "message": "Готово"})
+    return 0
+
+
+def cmd_queue_next(args: argparse.Namespace) -> int:
+    try:
+        episode_id, youtube = _episode_args(args)
+        base, key = load_credentials()
+        user_id = fetch_user_id(base, key)
+        payload = {
+            "episode_id": episode_id,
+            "user_id": user_id,
+            "is_youtube": youtube,
+            "position": "top",
+        }
+        status, body = request_json("POST", api_url(base, "/api/data/queue_pod"), key, payload)
+        if status < 200 or status >= 300:
+            status, body = request_json(
+                "POST",
+                api_url(base, "/api/data/queue_bump"),
+                key,
+                {"episode_id": episode_id, "user_id": user_id, "is_youtube": youtube},
+            )
+        require_ok(status, body, "Сервер не принял выпуск в очередь.")
+    except HelperError as exc:
+        return fail(exc.state if exc.state != "missing_api" else "error", exc.message)
+    emit({"ok": True, "state": "ready", "message": "Поставлено следующим"})
+    return 0
+
+
+def episode_page_url(base: str, episode_id: int, youtube: bool) -> str:
+    url = base.rstrip("/") + "/episode?episode_id=" + str(episode_id)
+    if youtube:
+        url += "&youtube=true"
+    return url
+
+
+def cmd_open_episode(args: argparse.Namespace) -> int:
+    try:
+        episode_id, youtube = _episode_args(args)
+        base, _key = load_credentials()
+    except HelperError as exc:
+        return fail(exc.state, "Сначала сохраните адрес сервера и API-ключ.")
+    url = episode_page_url(base, episode_id, youtube)
+    if getattr(args, "print", False):
+        emit({"ok": True, "state": "ready", "message": "Адрес выпуска", "url": url})
+        return 0
+    browser = shutil.which("omarchy-launch-browser") or shutil.which("xdg-open")
+    if not browser:
+        return fail("error", "Не найден браузер, чтобы открыть выпуск.", url=url)
+    _spawn([browser, url])
+    emit({"ok": True, "state": "opened", "message": "Открыт выпуск", "url": url, "target": "browser"})
     return 0
 
 
@@ -659,10 +774,14 @@ def build_parser() -> argparse.ArgumentParser:
     open_keys = sub.add_parser("open-keys")
     open_keys.add_argument("--print", action="store_true")
     sub.add_parser("pause")
-    for name in ("bump", "remove"):
+    for name in ("bump", "remove", "queue-next"):
         item = sub.add_parser(name)
         item.add_argument("--episode-id", required=True)
         item.add_argument("--youtube", default="0")
+    open_episode = sub.add_parser("open-episode")
+    open_episode.add_argument("--episode-id", required=True)
+    open_episode.add_argument("--youtube", default="0")
+    open_episode.add_argument("--print", action="store_true")
     notify = sub.add_parser("set-notify")
     notify.add_argument("--enabled", required=True)
     send = sub.add_parser("notify")
@@ -681,6 +800,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_queue_action(args, "/api/data/queue_bump")
     if args.command == "remove":
         return cmd_queue_action(args, "/api/data/remove_queued_pod")
+    if args.command == "queue-next":
+        return cmd_queue_next(args)
+    if args.command == "open-episode":
+        return cmd_open_episode(args)
     if args.command == "open":
         return cmd_open()
     if args.command == "open-keys":

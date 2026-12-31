@@ -115,6 +115,7 @@ BarWidget {
     ignoreUnknownSignals: true
     function onLinkStateChanged() { root.injectPanel() }
     function onQueueChanged() { root.injectPanel() }
+    function onInboxChanged() { root.injectPanel() }
   }
 
   WidgetButton {
