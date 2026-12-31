@@ -99,7 +99,7 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(420))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(820))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -409,178 +409,245 @@ Panel {
             }
           }
 
-          Text {
+          Rectangle {
+            id: inboxBlock
             width: parent.width
             visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true
-            textFormat: Text.PlainText
-            text: "Входящие: " + (root.service ? root.service.inboxCount : 0)
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            renderType: Text.NativeRendering
-          }
+            radius: Style.cornerRadius
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+            border.width: 1
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+            implicitHeight: inboxColumn.implicitHeight + Style.space(20)
 
-          Text {
-            width: parent.width
-            visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true && root.service.inboxCount === 0
-            textFormat: Text.PlainText
-            text: "Входящие пусты"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            renderType: Text.NativeRendering
-          }
+            Column {
+              id: inboxColumn
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(10)
+              spacing: 0
 
-          Repeater {
-            model: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true ? root.inboxRows : []
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: "Входящие: " + (root.service ? root.service.inboxCount : 0)
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                renderType: Text.NativeRendering
+              }
 
-            RowLayout {
-              id: inboxItem
-              required property var modelData
-              width: column.width
-              spacing: Style.space(8)
+              Text {
+                width: parent.width
+                visible: root.service && root.service.inboxCount === 0
+                topPadding: Style.space(8)
+                textFormat: Text.PlainText
+                text: "Входящие пусты"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                renderType: Text.NativeRendering
+              }
 
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(2)
+              Repeater {
+                model: root.inboxRows
 
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: inboxItem.modelData.title || "Без названия"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: Text.WordWrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                  renderType: Text.NativeRendering
-                }
+                Column {
+                  id: inboxItem
+                  required property var modelData
+                  required property int index
+                  width: inboxColumn.width
 
-                Text {
-                  Layout.fillWidth: true
-                  visible: text !== ""
-                  textFormat: Text.PlainText
-                  text: inboxItem.modelData.podcast || ""
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                  renderType: Text.NativeRendering
+                  Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+                  }
+
+                  RowLayout {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      Layout.topMargin: Style.space(8)
+                      Layout.bottomMargin: Style.space(8)
+                      spacing: Style.space(2)
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: inboxItem.modelData.title || "Без названия"
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        renderType: Text.NativeRendering
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        textFormat: Text.PlainText
+                        text: inboxItem.modelData.podcast || ""
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        renderType: Text.NativeRendering
+                      }
+                    }
+
+                    Button {
+                      iconText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "󰏤" : "󰐊"
+                      tooltipText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "Пауза" : "Играть"
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: if (root.service) root.service.toggleInboxEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                    }
+
+                    Button {
+                      iconText: "󰒭"
+                      tooltipText: "Играть следующим"
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                    }
+                  }
                 }
               }
 
-              Button {
-                iconText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "󰏤" : "󰐊"
-                tooltipText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "Пауза" : "Играть"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                onClicked: if (root.service) root.service.toggleInboxEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
-              }
-
-              Button {
-                iconText: "󰒭"
-                tooltipText: "Играть следующим"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                onClicked: if (root.service) root.service.queueNext(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+              Text {
+                width: parent.width
+                visible: root.service && root.service.inboxTotal > root.inboxRows.length
+                topPadding: Style.space(4)
+                textFormat: Text.PlainText
+                text: "Ещё во входящих: " + (root.service ? root.service.inboxTotal - root.inboxRows.length : 0)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                renderType: Text.NativeRendering
               }
             }
           }
 
-          Text {
-            width: parent.width
-            visible: root.service && root.service.linkState === "ready" && root.service.inboxSupported === true && root.service.inboxTotal > root.inboxRows.length
-            textFormat: Text.PlainText
-            text: "Ещё во входящих: " + (root.service.inboxTotal - root.inboxRows.length)
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            renderType: Text.NativeRendering
-          }
-
-          Text {
+          Rectangle {
+            id: queueBlock
             width: parent.width
             visible: root.showQueue
-            textFormat: Text.PlainText
-            text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            font.bold: true
-            renderType: Text.NativeRendering
-          }
+            radius: Style.cornerRadius
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+            border.width: 1
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+            implicitHeight: queueColumn.implicitHeight + Style.space(20)
 
-          Repeater {
-            model: root.showQueue ? root.queueRows : []
+            Column {
+              id: queueColumn
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(10)
+              spacing: 0
 
-            RowLayout {
-              id: queueItem
-              required property var modelData
-              width: column.width
-              spacing: Style.space(8)
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                renderType: Text.NativeRendering
+              }
 
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(2)
+              Repeater {
+                model: root.queueRows
 
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: queueItem.modelData.title || "Без названия"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: Text.WordWrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                  renderType: Text.NativeRendering
-                }
+                Column {
+                  id: queueItem
+                  required property var modelData
+                  required property int index
+                  width: queueColumn.width
 
-                Text {
-                  Layout.fillWidth: true
-                  visible: text !== ""
-                  textFormat: Text.PlainText
-                  text: queueItem.modelData.podcast || ""
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                  renderType: Text.NativeRendering
+                  Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+                  }
+
+                  RowLayout {
+                    width: parent.width
+                    spacing: Style.space(8)
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      Layout.topMargin: Style.space(8)
+                      Layout.bottomMargin: Style.space(8)
+                      spacing: Style.space(2)
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: queueItem.modelData.title || "Без названия"
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        renderType: Text.NativeRendering
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        textFormat: Text.PlainText
+                        text: queueItem.modelData.podcast || ""
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        renderType: Text.NativeRendering
+                      }
+                    }
+
+                    Button {
+                      iconText: "󰒭"
+                      tooltipText: "Играть следующим"
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: if (root.service) root.service.playNext(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                    }
+
+                    Button {
+                      iconText: "󰐓"
+                      tooltipText: "Убрать"
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: if (root.service) root.service.removeFromQueue(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                    }
+                  }
                 }
               }
 
-              Button {
-                iconText: "󰒭"
-                tooltipText: "Играть следующим"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                onClicked: if (root.service) root.service.playNext(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
-              }
-
-              Button {
-                iconText: "󰐓"
-                tooltipText: "Убрать"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                bordered: true
-                onClicked: if (root.service) root.service.removeFromQueue(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+              Text {
+                width: parent.width
+                visible: root.service && root.service.queueTotal > root.queueRows.length
+                topPadding: Style.space(4)
+                textFormat: Text.PlainText
+                text: "Ещё в очереди: " + (root.service ? root.service.queueTotal - root.queueRows.length : 0)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                renderType: Text.NativeRendering
               }
             }
-          }
-
-          Text {
-            width: parent.width
-            visible: root.showQueue && root.service.queueTotal > root.queueRows.length
-            textFormat: Text.PlainText
-            text: "Ещё в очереди: " + (root.service.queueTotal - root.queueRows.length)
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            renderType: Text.NativeRendering
           }
 
           Row {
