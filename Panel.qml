@@ -330,35 +330,66 @@ Panel {
               renderType: Text.NativeRendering
             }
 
-            Rectangle {
+            RowLayout {
               width: parent.width
-              height: Style.space(6)
-              radius: Style.space(3)
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+              spacing: Style.space(8)
 
-              Rectangle {
-                height: parent.height
-                radius: parent.radius
-                width: {
-                  if (!root.service || root.service.playerDuration <= 0) return 0
-                  return Math.max(0, Math.min(parent.width, parent.width * (root.service.playerPosition / root.service.playerDuration)))
+              Text {
+                textFormat: Text.PlainText
+                text: root.service ? Model.formatClock(root.service.playerPosition) : "0:00"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                renderType: Text.NativeRendering
+              }
+
+              Item {
+                id: progressTrack
+                Layout.fillWidth: true
+                Layout.preferredHeight: Style.space(18)
+
+                Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width
+                  height: Style.space(6)
+                  radius: Style.space(3)
+                  color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+
+                  Rectangle {
+                    height: parent.height
+                    radius: parent.radius
+                    width: {
+                      if (!root.service || root.service.playerDuration <= 0) return 0
+                      return Math.max(0, Math.min(parent.width, parent.width * (root.service.playerPosition / root.service.playerDuration)))
+                    }
+                    color: root.foreground
+                  }
                 }
-                color: root.foreground
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: function(mouse) {
+                    if (!root.service || root.service.playerDuration <= 0 || progressTrack.width <= 0) return
+                    var ratio = Math.max(0, Math.min(1, mouse.x / progressTrack.width))
+                    root.service.seekLocal(ratio * root.service.playerDuration)
+                  }
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.service ? Model.formatClock(root.service.playerDuration) : "0:00"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                renderType: Text.NativeRendering
               }
             }
 
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.service ? (Model.formatClock(root.service.playerPosition) + " / " + Model.formatClock(root.service.playerDuration)) : ""
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              renderType: Text.NativeRendering
-            }
-
             Button {
-              text: root.service && root.service.playerPlaying ? "Пауза" : "Продолжить"
+              iconText: root.service && root.service.playerPlaying ? "󰏤" : "󰐊"
+              tooltipText: root.service && root.service.playerPlaying ? "Пауза" : "Продолжить"
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
@@ -424,12 +455,12 @@ Panel {
                 spacing: Style.space(6)
 
                 Button {
-                  text: "Играть"
+                  iconText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "󰏤" : "󰐊"
+                  tooltipText: root.service && root.service.playerEpisodeId === inboxItem.modelData.episodeId && root.service.playerPlaying ? "Пауза" : "Играть"
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
                   bordered: true
-                  onClicked: if (root.service) root.service.playEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
+                  onClicked: if (root.service) root.service.toggleInboxEpisode(inboxItem.modelData.episodeId, inboxItem.modelData.isYoutube === true)
                 }
 
                 Button {

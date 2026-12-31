@@ -136,6 +136,20 @@ Item {
     else if (playerPaused) resumeLocal()
   }
 
+  function seekLocal(seconds) {
+    var position = Math.max(0, Number(seconds) || 0)
+    run(["seek", "--position", String(position)], null, function(data) {
+      if (data && data.player) applyPlayer(data.player)
+      if (!data || data.ok !== true)
+        lastActionMessage = data && data.message ? String(data.message) : "Не удалось перемотать."
+    })
+  }
+
+  function toggleInboxEpisode(episodeId, isYoutube) {
+    if (playerEpisodeId === episodeId && playerPlaying) pauseLocal()
+    else playEpisode(episodeId, isYoutube)
+  }
+
   function removeFromQueue(episodeId, isYoutube) {
     run(["remove", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, afterMutation)
   }

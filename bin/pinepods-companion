@@ -986,6 +986,31 @@ def cmd_resume() -> int:
     return 0
 
 
+def cmd_seek(args: argparse.Namespace) -> int:
+    if not our_player_running():
+        return fail("error", "Сейчас нечего перематывать.")
+    try:
+        position = float(args.position)
+    except (TypeError, ValueError):
+        return fail("error", "Некорректная позиция.")
+    if position < 0:
+        position = 0.0
+    duration = mpv_property("duration")
+    try:
+        duration_n = float(duration)
+    except (TypeError, ValueError):
+        duration_n = 0.0
+    if duration_n > 0:
+        position = min(position, max(0.0, duration_n - 0.25))
+    mpv_command({"command": ["set_property", "time-pos", position]})
+    try:
+        report_progress(position)
+    except Exception:
+        pass
+    emit({"ok": True, "state": "ready", "message": "Позиция изменена", "player": playback_state()})
+    return 0
+
+
 def cmd_status() -> int:
     view = public_credentials_view()
     prefs = load_prefs()
@@ -1283,6 +1308,8 @@ def build_parser() -> argparse.ArgumentParser:
     open_keys.add_argument("--print", action="store_true")
     sub.add_parser("pause")
     sub.add_parser("resume")
+    seek = sub.add_parser("seek")
+    seek.add_argument("--position", required=True)
     sub.add_parser("player")
     sub.add_parser("watch-progress")
     sub.add_parser("proxy")
@@ -1327,6 +1354,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_pause()
     if args.command == "resume":
         return cmd_resume()
+    if args.command == "seek":
+        return cmd_seek(args)
     if args.command == "player":
         return cmd_player()
     if args.command == "play":
