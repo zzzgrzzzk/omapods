@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "pinepods.companion",
+  "name": "PinePods",
+  "version": "0.1.0",
+  "author": "pinepods",
+  "description": "Bar companion for a PinePods server: inbox count, queue, play next, and a way back into PinePods.",
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "PinePods",
+    "description": "Inbox count and the next queued episode. Click opens the queue panel.",
+    "category": "Media",
+    "aliases": ["pinepods", "podcasts"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showTitle": true,
+      "maxTitleChars": 28,
+      "queueLimit": 6,
+      "refreshIntervalMin": 5,
+      "notifyInbox": false
+    },
+    "schema": [
+      {
+        "key": "showTitle",
+        "type": "boolean",
+        "label": "Show the first queued episode title in the bar",
+        "defaultValue": true
+      },
+      {
+        "key": "maxTitleChars",
+        "type": "integer",
+        "label": "Bar title length",
+        "min": 8,
+        "max": 48,
+        "step": 1,
+        "defaultValue": 28
+      },
+      {
+        "key": "queueLimit",
+        "type": "integer",
+        "label": "Queue rows in the panel",
+        "min": 3,
+        "max": 12,
+        "step": 1,
+        "defaultValue": 6
+      },
+      {
+        "key": "refreshIntervalMin",
+        "type": "integer",
+        "label": "Refresh interval (minutes)",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "defaultValue": 5
+      },
+      {
+        "key": "notifyInbox",
+        "type": "boolean",
+        "label": "Notify when the inbox grows",
+        "defaultValue": false,
+        "description": "Off by default. The panel switch stores this choice outside shell.json."
+      }
+    ]
+  }
+}

@@ -1,0 +1,267 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "Model.js" as Model
+
+// One process owner for the shell. Bar widgets exist once per monitor, so
+// polling, the API key file, and inbox notifications live here.
+Item {
+  id: root
+
+  property string omarchyPath: ""
+  property var shell: null
+  property var manifest: null
+  property var barWidgetRegistry: null
+  property var pluginRegistry: null
+
+  property string linkState: "checking"
+  property string message: "Проверка сервера…"
+  property string serverUrl: ""
+  property bool hasKey: false
+  property bool notifyInbox: false
+  property bool inboxSupported: false
+  property int inboxCount: 0
+  property var queue: []
+  property int queueTotal: 0
+  property int userId: -1
+  property bool playerAvailable: false
+  property bool playerPlaying: false
+  property string playerIdentity: ""
+  property bool busy: false
+  property string lastActionMessage: ""
+
+  property int refreshIntervalMin: 5
+  property bool showTitle: true
+  property int maxTitleChars: 28
+  property int queueLimit: 6
+
+  property int _seenInbox: -1
+  property bool _inboxPrimed: false
+  property var _pending: null
+
+  readonly property string helperPath: {
+    var raw = String(Qt.resolvedUrl("bin/pinepods-companion"))
+    return decodeURIComponent(raw.replace(/^file:\/\//, ""))
+  }
+
+  readonly property string firstTitle: queue.length > 0 ? String(queue[0].title || "") : ""
+
+  function configure(nextSettings) {
+    var s = nextSettings || ({})
+    if (s.refreshIntervalMin !== undefined && s.refreshIntervalMin !== null)
+      refreshIntervalMin = Math.max(1, Math.min(60, Model.asInt(s.refreshIntervalMin, 5)))
+    if (s.showTitle !== undefined && s.showTitle !== null)
+      showTitle = s.showTitle === true
+    if (s.maxTitleChars !== undefined && s.maxTitleChars !== null)
+      maxTitleChars = Math.max(8, Math.min(48, Model.asInt(s.maxTitleChars, 28)))
+    if (s.queueLimit !== undefined && s.queueLimit !== null)
+      queueLimit = Math.max(3, Math.min(12, Model.asInt(s.queueLimit, 6)))
+    refreshTimer.interval = refreshIntervalMin * 60 * 1000
+  }
+
+  function refresh() {
+    run(["status"], null, applyStatus)
+  }
+
+  function saveCredentials(url, key) {
+    var payload = JSON.stringify({ serverUrl: String(url || ""), apiKey: String(key || "") })
+    lastActionMessage = "Сохраняю и проверяю…"
+    run(["save"], payload, function(data) {
+      if (!data || data.ok !== true) {
+        linkState = data && data.state ? String(data.state) : "error"
+        message = data && data.message ? String(data.message) : "Не удалось сохранить. Проверьте адрес сервера и API-ключ."
+        lastActionMessage = message
+        return
+      }
+      lastActionMessage = "Сохранено"
+      refresh()
+    })
+  }
+
+  function openApiKeysPage(url) {
+    var payload = JSON.stringify({ serverUrl: String(url || "") })
+    run(["open-keys"], payload, function(data) {
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось открыть страницу API-ключей."
+    })
+  }
+
+  function playNext(episodeId, isYoutube) {
+    run(["bump", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, afterMutation)
+  }
+
+  function removeFromQueue(episodeId, isYoutube) {
+    run(["remove", "--episode-id", String(episodeId), "--youtube", isYoutube ? "1" : "0"], null, afterMutation)
+  }
+
+  function openPinepods() {
+    run(["open"], null, function(data) {
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось открыть PinePods."
+    })
+  }
+
+  function pauseLocal() {
+    run(["pause"], null, function(data) {
+      lastActionMessage = data && data.message ? String(data.message) : "Не удалось поставить паузу."
+      if (data && data.player) applyPlayer(data.player)
+      else refresh()
+    })
+  }
+
+  function setNotifyInbox(enabled) {
+    run(["set-notify", "--enabled", enabled ? "1" : "0"], null, function(data) {
+      if (data && data.ok === true) notifyInbox = data.notifyInbox === true
+      lastActionMessage = notifyInbox ? "Уведомления о входящих включены" : "Уведомления о входящих выключены"
+    })
+  }
+
+  function afterMutation(data) {
+    if (!data || data.ok !== true) {
+      lastActionMessage = data && data.message ? String(data.message) : "Сервер не принял изменение очереди."
+      if (data && data.state) {
+        linkState = String(data.state)
+        message = lastActionMessage
+      }
+      return
+    }
+    lastActionMessage = ""
+    refresh()
+  }
+
+  function applyPlayer(player) {
+    var p = player || ({})
+    playerAvailable = p.available === true
+    playerPlaying = p.playing === true
+    playerIdentity = Model.clip(p.identity || "", 80)
+  }
+
+  function applyStatus(data) {
+    if (!data || typeof data !== "object") {
+      linkState = "error"
+      message = "Не удалось прочитать ответ сервера"
+      return
+    }
+    hasKey = data.hasKey === true
+    serverUrl = Model.clip(data.serverUrl || "", 2048)
+    if (data.notifyInbox === true || data.notifyInbox === false)
+      notifyInbox = data.notifyInbox === true
+    applyPlayer(data.player)
+    if (data.ok === true && data.state === "ready") {
+      linkState = "ready"
+      message = "Подключено"
+      userId = Model.asInt(data.userId, -1)
+      inboxSupported = data.inboxSupported === true
+      inboxCount = inboxSupported ? Math.max(0, Model.asInt(data.inboxCount, 0)) : 0
+      queue = sanitizeQueue(data.queue)
+      queueTotal = Math.max(queue.length, Model.asInt(data.queueTotal, queue.length))
+      maybeNotifyInbox()
+      return
+    }
+    linkState = data.state ? String(data.state) : "error"
+    message = data.message ? Model.clip(data.message, 180) : Model.statusLabel(linkState)
+    if (lastActionMessage === "Сохранено" || lastActionMessage === "Сохраняю и проверяю…")
+      lastActionMessage = message
+    if (linkState !== "ready") {
+      queue = []
+      queueTotal = 0
+      inboxSupported = false
+      inboxCount = 0
+    }
+  }
+
+  function sanitizeQueue(rows) {
+    var source = Array.isArray(rows) ? rows : []
+    var out = []
+    for (var i = 0; i < source.length && out.length < 20; i++) {
+      var row = source[i]
+      if (!row) continue
+      var id = Model.asInt(row.episodeId, -1)
+      if (id < 0) continue
+      out.push({
+        episodeId: id,
+        title: Model.clip(row.title || "", 200),
+        podcast: Model.clip(row.podcast || "", 120),
+        isYoutube: row.isYoutube === true,
+        queuePosition: row.queuePosition
+      })
+    }
+    return out
+  }
+
+  function maybeNotifyInbox() {
+    if (!inboxSupported) return
+    if (!_inboxPrimed) {
+      _seenInbox = inboxCount
+      _inboxPrimed = true
+      return
+    }
+    if (notifyInbox && inboxCount > _seenInbox) {
+      var added = inboxCount - _seenInbox
+      var body = added === 1 ? "Во входящих новый выпуск" : ("Во входящих новых выпусков: " + added)
+      run(["notify", "--title", "PinePods", "--body", body], null, function() {})
+    }
+    _seenInbox = inboxCount
+  }
+
+  function run(args, stdinText, callback) {
+    if (proc.running) {
+      _pending = { args: args, stdinText: stdinText, callback: callback }
+      return
+    }
+    busy = true
+    proc.callback = callback
+    proc.stdinText = stdinText
+    proc.stdinEnabled = stdinText !== null
+    proc.command = ["python3", root.helperPath].concat(args)
+    proc.running = true
+  }
+
+  function helperMissingMessage() {
+    return "Не удалось запустить помощник плагина. Проверьте, что установлен python3 и файл bin/pinepods-companion."
+  }
+
+  Process {
+    id: proc
+    property var callback: null
+    property string stdinText: ""
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+
+    onStarted: {
+      if (stdinEnabled) {
+        if (stdinText !== "") write(stdinText)
+        stdinEnabled = false
+      }
+    }
+
+    onExited: function(exitCode) {
+      var text = stdout ? String(stdout.text || "") : ""
+      var err = stderr ? String(stderr.text || "") : ""
+      var data = null
+      try { data = JSON.parse(text) } catch (e) { data = null }
+      if (!data || typeof data !== "object") {
+        data = { ok: false, state: "error", message: root.helperMissingMessage() }
+        if (err) data.message = root.helperMissingMessage()
+      }
+      var cb = callback
+      callback = null
+      stdinText = ""
+      stdinEnabled = false
+      root.busy = false
+      if (cb) cb(data)
+      if (root._pending) {
+        var next = root._pending
+        root._pending = null
+        root.run(next.args, next.stdinText, next.callback)
+      }
+    }
+  }
+
+  Timer {
+    id: refreshTimer
+    interval: root.refreshIntervalMin * 60 * 1000
+    repeat: true
+    running: true
+    triggeredOnStart: true
+    onTriggered: root.refresh()
+  }
+}

@@ -1,0 +1,455 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Model.js" as Model
+
+Panel {
+  id: root
+  moduleName: "pinepods.companion"
+  manageIpc: false
+
+  property var anchorItem: null
+  property var hostWidget: null
+  property var service: null
+
+  readonly property var barIdentity: hostWidget || root
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color dim: Qt.darker(foreground, 1.45)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property int queueLimit: Math.max(3, Math.min(12, Number(setting("queueLimit", service && service.queueLimit ? service.queueLimit : 6)) || 6))
+  readonly property var queueRows: service ? Model.queueRows(service.queue, queueLimit) : []
+  readonly property bool needsSetup: !service || service.linkState === "missing_key" || service.linkState === "bad_key" || service.linkState === "bad_url" || service.hasKey !== true
+  readonly property bool editing: urlField.activeFocus || keyField.activeFocus
+
+  property string draftUrl: ""
+  property string draftKey: ""
+  property string setupNotice: ""
+
+  readonly property string typedUrl: String((urlField && urlField.text) || root.draftUrl || "").trim()
+  readonly property string typedKey: String((keyField && keyField.text) || root.draftKey || "").trim()
+  readonly property bool showKeyHint: root.typedKey === "" && !(root.service && root.service.hasKey === true)
+  readonly property string setupFeedback: {
+    if (root.setupNotice) return root.setupNotice
+    if (root.service && root.service.lastActionMessage) return String(root.service.lastActionMessage)
+    if (root.service && root.service.message && root.service.linkState !== "ready") return String(root.service.message)
+    return ""
+  }
+
+  implicitWidth: 0
+  implicitHeight: 0
+
+  function saveDraft() {
+    root.setupNotice = ""
+    if (!root.service) {
+      root.setupNotice = "Служба плагина ещё не запущена. Подождите секунду и нажмите ещё раз."
+      return
+    }
+    var url = root.typedUrl
+    var key = root.typedKey
+    if (!url) {
+      root.setupNotice = "Укажите адрес сервера PinePods, например https://pods.example.com."
+      return
+    }
+    if (!key && root.service.hasKey !== true) {
+      root.setupNotice = "Адрес есть, но API-ключа нет. Пароль аккаунта — это не ключ. Откройте подсказку ниже и создайте ключ на сервере."
+      return
+    }
+    root.service.saveCredentials(url, key)
+  }
+
+  function openApiKeysHint() {
+    root.setupNotice = ""
+    var url = root.typedUrl
+    if (!url) {
+      root.setupNotice = "Сначала укажите адрес сервера, затем откройте страницу API-ключей."
+      return
+    }
+    if (!root.service || typeof root.service.openApiKeysPage !== "function") {
+      root.setupNotice = "Служба плагина ещё не запущена. Подождите секунду и нажмите подсказку ещё раз."
+      return
+    }
+    root.service.openApiKeysPage(url)
+  }
+
+  function switchPanel(direction) {
+    if (root.bar && typeof root.bar.switchPanelFrom === "function") {
+      if (root.bar.switchPanelFrom(root.barIdentity, direction)) return
+    }
+    root.close()
+  }
+
+  onOpenedChanged: {
+    if (!opened) return
+    draftKey = ""
+    setupNotice = ""
+    if (service && service.serverUrl) draftUrl = String(service.serverUrl)
+    if (service && typeof service.refresh === "function") service.refresh()
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: root.anchorItem
+    owner: root.barIdentity
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(380))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(560))
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      blocked: root.editing
+
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(t) {
+        if (!root.service) return
+        if (t === "r" || t === "R") root.service.refresh()
+        if (t === "o" || t === "O") root.service.openPinepods()
+      }
+
+      Flickable {
+        id: flick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+
+        Column {
+          id: column
+          width: flick.width
+          spacing: Style.space(10)
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: "PinePods"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+            renderType: Text.NativeRendering
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: root.service ? Model.statusLabel(root.service.linkState) : "Служба плагина ещё не запущена"
+            color: root.service && root.service.linkState === "ready" ? root.dim : root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            renderType: Text.NativeRendering
+          }
+
+          Text {
+            width: parent.width
+            visible: text !== ""
+            textFormat: Text.PlainText
+            text: root.service && root.service.linkState === "ready" ? "" : root.setupFeedback
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            renderType: Text.NativeRendering
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(6)
+            visible: root.needsSetup || root.service.linkState === "unreachable"
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: "Адрес сервера"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              renderType: Text.NativeRendering
+            }
+
+            Rectangle {
+              width: parent.width
+              height: Style.space(32)
+              radius: Style.space(6)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
+
+              TextInput {
+                id: urlField
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                text: root.draftUrl
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                clip: true
+                selectByMouse: true
+                onTextChanged: root.draftUrl = text
+                Keys.onReturnPressed: keyField.forceActiveFocus()
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: "API-ключ создаётся в PinePods: Settings → Account & security → API Keys. Пароль аккаунта — это не ключ."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.service && root.service.hasKey ? "API-ключ уже сохранён. Введите новый, только если хотите заменить." : "API-ключ"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            Rectangle {
+              width: parent.width
+              height: Style.space(32)
+              radius: Style.space(6)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
+
+              TextInput {
+                id: keyField
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                text: root.draftKey
+                echoMode: TextInput.Password
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                clip: true
+                selectByMouse: true
+                onTextChanged: root.draftKey = text
+                Keys.onReturnPressed: root.saveDraft()
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.showKeyHint
+              textFormat: Text.PlainText
+              text: "Ключ создаётся на сервере, это не пароль аккаунта. Кнопка ниже открывает страницу API-ключей."
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            Button {
+              visible: root.showKeyHint
+              width: parent.width
+              text: "Открыть страницу API-ключей"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.openApiKeysHint()
+            }
+
+            Button {
+              id: saveButton
+              text: "Сохранить и проверить"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.saveDraft()
+            }
+
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: root.service && root.service.linkState === "ready" ? "" : root.setupFeedback
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.service && root.service.linkState === "ready"
+            textFormat: Text.PlainText
+            text: {
+              if (!root.service) return ""
+              if (root.service.inboxSupported) return "Входящие: " + root.service.inboxCount
+              return "На этом сервере нет входящих. Очередь доступна."
+            }
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            renderType: Text.NativeRendering
+          }
+
+          Text {
+            width: parent.width
+            visible: root.service && root.service.linkState === "ready"
+            textFormat: Text.PlainText
+            text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            renderType: Text.NativeRendering
+          }
+
+          Repeater {
+            model: root.service && root.service.linkState === "ready" ? root.queueRows : []
+
+            Column {
+              id: queueItem
+              required property var modelData
+              width: column.width
+              spacing: Style.space(4)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: queueItem.modelData.title || "Без названия"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideRight
+                renderType: Text.NativeRendering
+              }
+
+              Text {
+                width: parent.width
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: queueItem.modelData.podcast || ""
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+                renderType: Text.NativeRendering
+              }
+
+              Row {
+                spacing: Style.space(6)
+
+                Button {
+                  text: "Играть следующим"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  bordered: true
+                  onClicked: if (root.service) root.service.playNext(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                }
+
+                Button {
+                  text: "Убрать"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  bordered: true
+                  onClicked: if (root.service) root.service.removeFromQueue(queueItem.modelData.episodeId, queueItem.modelData.isYoutube === true)
+                }
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.service && root.service.queueTotal > root.queueRows.length
+            textFormat: Text.PlainText
+            text: "Ещё в очереди: " + (root.service.queueTotal - root.queueRows.length)
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            renderType: Text.NativeRendering
+          }
+
+          Row {
+            spacing: Style.space(6)
+
+            Button {
+              text: "Открыть PinePods"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: if (root.service) root.service.openPinepods()
+            }
+
+            Button {
+              visible: root.service && root.service.playerPlaying === true
+              text: "Пауза"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: if (root.service) root.service.pauseLocal()
+            }
+
+            Button {
+              text: "Обновить"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: if (root.service) root.service.refresh()
+            }
+          }
+
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: "Уведомлять о новых входящих"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            Button {
+              text: root.service && root.service.notifyInbox ? "Вкл" : "Выкл"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              selected: root.service && root.service.notifyInbox === true
+              onClicked: if (root.service) root.service.setNotifyInbox(!(root.service.notifyInbox === true))
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: text !== ""
+            textFormat: Text.PlainText
+            text: root.service && root.service.linkState === "ready" ? String(root.service.lastActionMessage || "") : ""
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            renderType: Text.NativeRendering
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""Local helper for the PinePods Omarchy companion.
+
+Reads the API key from an owner-only file. Never prints the key.
+Talks to a user-configured PinePods server and to local MPRIS players.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+CONFIG_DIR = Path(os.environ.get("PINEPODS_COMPANION_HOME", Path.home() / ".config" / "pinepods-companion"))
+CREDENTIALS_PATH = CONFIG_DIR / "credentials.json"
+PREFS_PATH = CONFIG_DIR / "config.json"
+MAX_BODY = 1_000_000
+TIMEOUT_SEC = 8
+MAX_QUEUE_RETURN = 20
+MAX_TITLE = 200
+MAX_URL = 2048
+MAX_KEY = 512
+USER_AGENT = "pinepods-omarchy-companion/0.1.0"
+
+
+class HelperError(Exception):
+    def __init__(self, state: str, message: str, http_status: int | None = None):
+        super().__init__(message)
+        self.state = state
+        self.message = message
+        self.http_status = http_status
+
+
+def emit(payload: dict) -> None:
+    json.dump(payload, sys.stdout, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.write("\n")
+
+
+def fail(state: str, message: str, **extra) -> int:
+    payload = {"ok": False, "state": state, "message": message}
+    payload.update(extra)
+    emit(payload)
+    return 1
+
+
+def ensure_private_dir() -> None:
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(CONFIG_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def owner_only(path: Path) -> None:
+    if path.is_symlink():
+        raise HelperError("error", "Файл настроек не должен быть ссылкой.")
+    st = path.stat()
+    if st.st_uid != os.getuid():
+        raise HelperError("error", "Файл настроек принадлежит другому пользователю.")
+    if st.st_mode & 0o077:
+        os.chmod(path, 0o600)
+
+
+def read_json_file(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    owner_only(path)
+    raw = path.read_bytes()
+    if len(raw) > 16_384:
+        raise HelperError("error", "Файл настроек слишком большой.")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HelperError("error", "Файл настроек повреждён.") from exc
+    if not isinstance(data, dict):
+        raise HelperError("error", "Файл настроек повреждён.")
+    return data
+
+
+def write_private_json(path: Path, payload: dict) -> None:
+    ensure_private_dir()
+    data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def clip(text: object, limit: int = MAX_TITLE) -> str:
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 1)].rstrip() + "…"
+
+
+def normalize_url(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text or len(text) > MAX_URL:
+        raise HelperError("bad_url", "Укажите адрес сервера PinePods, например https://pods.example.com.")
+    if "://" not in text:
+        text = "https://" + text
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HelperError("bad_url", "Адрес сервера должен начинаться с http:// или https://.")
+    if parsed.username or parsed.password:
+        raise HelperError("bad_url", "Адрес сервера не должен содержать логин или пароль.")
+    if parsed.query or parsed.fragment:
+        raise HelperError("bad_url", "Адрес сервера указывается без параметров и якоря.")
+    path = parsed.path.rstrip("/")
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, path, "", "", ""))
+
+
+def normalize_key(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        raise HelperError(
+            "missing_key",
+            "Нужен API-ключ, а не пароль аккаунта. Создайте ключ в PinePods: Settings → Account & security → API Keys.",
+        )
+    if len(text) > MAX_KEY or any(ch.isspace() for ch in text):
+        raise HelperError("bad_key", "API-ключ выглядит неверно. Вставьте ключ целиком, без пробелов.")
+    return text
+
+
+def api_keys_page_url(base: str) -> str:
+    return base.rstrip("/") + "/settings?page=account&section=api_keys"
+
+
+def load_credentials() -> tuple[str, str]:
+    data = read_json_file(CREDENTIALS_PATH)
+    url = str(data.get("serverUrl") or "").strip()
+    key = str(data.get("apiKey") or "").strip()
+    if not url or not key:
+        raise HelperError("missing_key", "Укажите адрес сервера и API-ключ в панели PinePods.")
+    return normalize_url(url), normalize_key(key)
+
+
+def load_prefs() -> dict:
+    try:
+        data = read_json_file(PREFS_PATH)
+    except HelperError:
+        data = {}
+    notify = data.get("notifyInbox", False) is True
+    return {"notifyInbox": notify}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme not in ("http", "https"):
+            raise HelperError("unreachable", "Сервер перенаправил запрос на недопустимый адрес.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def request_json(method: str, url: str, key: str | None, body: dict | None = None) -> tuple[int, object]:
+    payload = None if body is None else json.dumps(body).encode("utf-8")
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if key:
+        headers["Api-Key"] = key
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(req, timeout=TIMEOUT_SEC) as resp:
+            status = getattr(resp, "status", 200)
+            final = urllib.parse.urlparse(resp.geturl())
+            if final.scheme not in ("http", "https"):
+                raise HelperError("unreachable", "Сервер ответил с недопустимого адреса.")
+            raw = resp.read(MAX_BODY + 1)
+    except HelperError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(MAX_BODY + 1) if exc.fp else b""
+        if len(raw) > MAX_BODY:
+            raise HelperError("error", "Ответ сервера слишком большой.")
+        return exc.code, _decode_body(raw)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HelperError("unreachable", "Сервер недоступен.") from exc
+    if len(raw) > MAX_BODY:
+        raise HelperError("error", "Ответ сервера слишком большой.")
+    return status, _decode_body(raw)
+
+
+def _decode_body(raw: bytes) -> object:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def api_url(base: str, path: str, query: dict | None = None) -> str:
+    url = base + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    return url
+
+
+def require_ok(status: int, body: object, what: str) -> object:
+    if status in (401, 403):
+        raise HelperError("bad_key", "Ключ не принят.", status)
+    if status == 404:
+        raise HelperError("missing_api", what, status)
+    if status < 200 or status >= 300:
+        raise HelperError("error", "Сервер ответил ошибкой.", status)
+    return body
+
+
+def fetch_user_id(base: str, key: str) -> int:
+    status, body = request_json("GET", api_url(base, "/api/data/verify_key"), key)
+    if status == 404:
+        pass
+    elif status in (401, 403):
+        raise HelperError("bad_key", "Ключ не принят.", status)
+    elif status < 200 or status >= 300:
+        raise HelperError("error" if status >= 500 else "unreachable", "Не удалось проверить ключ.", status)
+    status, body = request_json("GET", api_url(base, "/api/data/get_user"), key)
+    require_ok(status, body, "Сервер не вернул пользователя.")
+    if not isinstance(body, dict) or "retrieved_id" not in body:
+        raise HelperError("error", "Сервер не вернул номер пользователя.")
+    try:
+        user_id = int(body["retrieved_id"])
+    except (TypeError, ValueError) as exc:
+        raise HelperError("error", "Сервер не вернул номер пользователя.") from exc
+    if user_id < 0:
+        raise HelperError("error", "Сервер не вернул номер пользователя.")
+    return user_id
+
+
+def fetch_queue(base: str, key: str, user_id: int) -> list[dict]:
+    status, body = request_json(
+        "GET",
+        api_url(base, "/api/data/get_queued_episodes", {"user_id": user_id}),
+        key,
+    )
+    require_ok(status, body, "Очередь недоступна.")
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise HelperError("error", "Сервер вернул очередь в неожиданном виде.")
+    cleaned = []
+    for item in rows[:200]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            episode_id = int(item.get("episodeid"))
+        except (TypeError, ValueError):
+            continue
+        position = item.get("queueposition")
+        try:
+            position_n = int(position) if position is not None else 10**9
+        except (TypeError, ValueError):
+            position_n = 10**9
+        cleaned.append(
+            {
+                "episodeId": episode_id,
+                "title": clip(item.get("episodetitle")),
+                "podcast": clip(item.get("podcastname"), 120),
+                "isYoutube": bool(item.get("is_youtube")),
+                "queuePosition": None if position is None else position_n if position_n != 10**9 else None,
+                "_sort": position_n,
+            }
+        )
+    cleaned.sort(key=lambda row: (row["_sort"], row["episodeId"]))
+    for row in cleaned:
+        row.pop("_sort", None)
+    return cleaned
+
+
+def fetch_inbox_count(base: str, key: str) -> tuple[bool, int | None]:
+    status, body = request_json("GET", api_url(base, "/api/data/inbox/count"), key)
+    if status in (404, 405, 501):
+        return False, None
+    if status in (401, 403):
+        raise HelperError("bad_key", "Ключ не принят.", status)
+    if status < 200 or status >= 300:
+        return False, None
+    if not isinstance(body, dict):
+        return False, None
+    try:
+        count = int(body.get("count"))
+    except (TypeError, ValueError):
+        return False, None
+    return True, max(0, count)
+
+
+def public_credentials_view() -> dict:
+    try:
+        data = read_json_file(CREDENTIALS_PATH) if CREDENTIALS_PATH.exists() else {}
+    except HelperError as exc:
+        return {"hasKey": False, "serverUrl": "", "credentialError": exc.message}
+    url = str(data.get("serverUrl") or "").strip()
+    key = str(data.get("apiKey") or "").strip()
+    return {"hasKey": bool(key), "serverUrl": url[:MAX_URL]}
+
+
+def mpris_players() -> list[dict]:
+    players = []
+    names = _session_bus_names()
+    for name in names:
+        if not name.startswith("org.mpris.MediaPlayer2."):
+            continue
+        identity = _mpris_get(name, "org.mpris.MediaPlayer2", "Identity") or name
+        status = _mpris_get(name, "org.mpris.MediaPlayer2.Player", "PlaybackStatus") or ""
+        blob = f"{name} {identity}".lower()
+        if "pinepod" not in blob and "firewood" not in blob:
+            continue
+        players.append(
+            {
+                "busName": name,
+                "identity": clip(identity, 80),
+                "status": clip(status, 32),
+                "playing": str(status) == "Playing",
+            }
+        )
+    return players
+
+
+def _session_bus_names() -> list[str]:
+    gdbus = shutil.which("gdbus")
+    if not gdbus:
+        return []
+    try:
+        out = subprocess.check_output(
+            [
+                gdbus,
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.ListNames",
+            ],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = []
+    for part in out.replace("(", " ").replace(")", " ").replace(",", " ").split():
+        token = part.strip().strip("'\"")
+        if token.startswith("org.mpris.MediaPlayer2."):
+            names.append(token)
+    return names
+
+
+def _mpris_get(bus_name: str, interface: str, prop: str) -> str:
+    gdbus = shutil.which("gdbus")
+    if not gdbus or not bus_name.startswith("org.mpris.MediaPlayer2."):
+        return ""
+    try:
+        out = subprocess.check_output(
+            [
+                gdbus,
+                "call",
+                "--session",
+                "--dest",
+                bus_name,
+                "--object-path",
+                "/org/mpris/MediaPlayer2",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                interface,
+                prop,
+            ],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = out.strip()
+    if text.startswith("(<") and text.endswith(">,)"):
+        text = text[2:-3]
+    elif text.startswith("(") and text.endswith(",)"):
+        text = text[1:-2]
+    return text.strip().strip("'\"")
+
+
+def local_player_state() -> dict:
+    players = mpris_players()
+    playing = next((p for p in players if p["playing"]), None)
+    chosen = playing or (players[0] if players else None)
+    if not chosen:
+        return {"available": False, "playing": False, "identity": ""}
+    return {
+        "available": True,
+        "playing": bool(chosen["playing"]),
+        "identity": chosen["identity"],
+        "busName": chosen["busName"],
+    }
+
+
+def cmd_status() -> int:
+    view = public_credentials_view()
+    prefs = load_prefs()
+    player = local_player_state()
+    base_payload = {
+        "ok": False,
+        "serverUrl": view.get("serverUrl", ""),
+        "hasKey": view.get("hasKey", False),
+        "notifyInbox": prefs["notifyInbox"],
+        "inboxSupported": False,
+        "inboxCount": None,
+        "queue": [],
+        "queueTotal": 0,
+        "userId": None,
+        "player": player,
+    }
+    if view.get("credentialError"):
+        return fail("error", view["credentialError"], **{k: v for k, v in base_payload.items() if k != "ok"})
+    try:
+        base, key = load_credentials()
+        user_id = fetch_user_id(base, key)
+        queue = fetch_queue(base, key, user_id)
+        inbox_supported, inbox_count = fetch_inbox_count(base, key)
+    except HelperError as exc:
+        extra = dict(base_payload)
+        extra.pop("ok", None)
+        extra["serverUrl"] = view.get("serverUrl", "")
+        return fail(exc.state if exc.state != "missing_api" else "error", exc.message, **extra)
+    emit(
+        {
+            "ok": True,
+            "state": "ready",
+            "message": "Подключено",
+            "serverUrl": base,
+            "hasKey": True,
+            "notifyInbox": prefs["notifyInbox"],
+            "userId": user_id,
+            "inboxSupported": inbox_supported,
+            "inboxCount": inbox_count,
+            "queue": queue[:MAX_QUEUE_RETURN],
+            "queueTotal": len(queue),
+            "player": player,
+        }
+    )
+    return 0
+
+
+def cmd_save() -> int:
+    raw = sys.stdin.buffer.read(8192)
+    try:
+        data = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return fail("error", "Не удалось прочитать сохраняемые данные.")
+    if not isinstance(data, dict):
+        return fail("error", "Не удалось прочитать сохраняемые данные.")
+    try:
+        url = normalize_url(data.get("serverUrl"))
+        existing = read_json_file(CREDENTIALS_PATH) if CREDENTIALS_PATH.exists() else {}
+        incoming_key = str(data.get("apiKey") or "").strip()
+        if incoming_key:
+            key = normalize_key(incoming_key)
+        else:
+            existing_key = str(existing.get("apiKey") or "").strip()
+            if not existing_key:
+                raise HelperError(
+                    "missing_key",
+                    "Адрес указан, но API-ключа нет. Пароль аккаунта — это не ключ. Создайте ключ на странице API Keys этого сервера.",
+                    )
+            key = normalize_key(existing_key)
+        write_private_json(CREDENTIALS_PATH, {"serverUrl": url, "apiKey": key})
+    except HelperError as extra:
+        extra_url = ""
+        try:
+            extra_url = normalize_url(data.get("serverUrl"))
+        except HelperError:
+            extra_url = ""
+        payload = {"keysUrl": api_keys_page_url(extra_url)} if extra_url else {}
+        return fail(extra.state, extra.message, **payload)
+    mode = stat.S_IMODE(CREDENTIALS_PATH.stat().st_mode)
+    emit({"ok": True, "state": "saved", "message": "Сохранено", "serverUrl": url, "hasKey": True, "mode": oct(mode)})
+    return 0
+
+
+def _episode_args(args: argparse.Namespace) -> tuple[int, bool]:
+    try:
+        episode_id = int(args.episode_id)
+    except (TypeError, ValueError) as exc:
+        raise HelperError("error", "Некорректный выпуск.") from exc
+    if episode_id < 0:
+        raise HelperError("error", "Некорректный выпуск.")
+    youtube = str(args.youtube) in ("1", "true", "True")
+    return episode_id, youtube
+
+
+def cmd_queue_action(args: argparse.Namespace, path: str) -> int:
+    try:
+        episode_id, youtube = _episode_args(args)
+        base, key = load_credentials()
+        user_id = fetch_user_id(base, key)
+        status, body = request_json(
+            "POST",
+            api_url(base, path),
+            key,
+            {"episode_id": episode_id, "user_id": user_id, "is_youtube": youtube},
+        )
+        require_ok(status, body, "Сервер не принял изменение очереди.")
+    except HelperError as exc:
+        return fail(exc.state if exc.state != "missing_api" else "error", exc.message)
+    emit({"ok": True, "state": "ready", "message": "Готово"})
+    return 0
+
+
+def _spawn(command: list[str]) -> None:
+    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _desktop_present() -> bool:
+    names = [
+        Path.home() / ".local/share/applications/pinepods.desktop",
+        Path.home() / ".local/share/applications/com.gooseberrydevelopment.pinepods.desktop",
+        Path("/usr/share/applications/pinepods.desktop"),
+        Path("/usr/share/applications/com.gooseberrydevelopment.pinepods.desktop"),
+        Path.home() / ".local/share/flatpak/exports/share/applications/com.gooseberrydevelopment.pinepods.desktop",
+        Path("/var/lib/flatpak/exports/share/applications/com.gooseberrydevelopment.pinepods.desktop"),
+    ]
+    return any(path.is_file() for path in names)
+
+
+def cmd_open_keys(print_only: bool = False) -> int:
+    raw = sys.stdin.buffer.read(8192)
+    try:
+        data = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        base = normalize_url(data.get("serverUrl"))
+    except HelperError as exc:
+        return fail(exc.state, "Сначала укажите адрес сервера, затем откройте страницу API-ключей.")
+    url = api_keys_page_url(base)
+    if print_only:
+        emit({"ok": True, "state": "ready", "message": "Адрес страницы API-ключей", "url": url, "keysUrl": url})
+        return 0
+    browser = shutil.which("omarchy-launch-browser") or shutil.which("xdg-open")
+    if not browser:
+        return fail("error", "Не найден браузер, чтобы открыть страницу API-ключей.", url=url, keysUrl=url)
+    _spawn([browser, url])
+    emit({"ok": True, "state": "opened", "message": "Открыта страница API-ключей", "url": url, "keysUrl": url, "target": "browser"})
+    return 0
+
+
+def cmd_open() -> int:
+    view = public_credentials_view()
+    url = str(view.get("serverUrl") or "").strip()
+    try:
+        if url:
+            url = normalize_url(url)
+    except HelperError:
+        url = ""
+    pinepods = shutil.which("pinepods")
+    if pinepods:
+        _spawn([pinepods])
+        emit({"ok": True, "state": "opened", "message": "Открыто настольное приложение", "target": "desktop"})
+        return 0
+    if _desktop_present() and shutil.which("gtk-launch"):
+        desktop = "com.gooseberrydevelopment.pinepods" if not (Path("/usr/share/applications/pinepods.desktop").is_file() or (Path.home() / ".local/share/applications/pinepods.desktop").is_file()) else "pinepods"
+        _spawn(["gtk-launch", desktop])
+        emit({"ok": True, "state": "opened", "message": "Открыто настольное приложение", "target": "desktop"})
+        return 0
+    if shutil.which("flatpak") and _desktop_present():
+        _spawn(["flatpak", "run", "com.gooseberrydevelopment.pinepods"])
+        emit({"ok": True, "state": "opened", "message": "Открыто настольное приложение", "target": "desktop"})
+        return 0
+    if not url:
+        return fail("missing_key", "Сначала укажите адрес сервера.")
+    browser = shutil.which("omarchy-launch-browser") or shutil.which("xdg-open")
+    if not browser:
+        return fail("error", "Не найден браузер, чтобы открыть PinePods.")
+    _spawn([browser, url])
+    emit({"ok": True, "state": "opened", "message": "Открыт адрес сервера", "target": "browser"})
+    return 0
+
+
+def cmd_pause() -> int:
+    player = local_player_state()
+    if not player.get("available") or not player.get("playing"):
+        emit({"ok": True, "state": "idle", "message": "Сейчас на этом компьютере ничего из PinePods не играет.", "player": player})
+        return 0
+    gdbus = shutil.which("gdbus")
+    bus_name = str(player.get("busName") or "")
+    if not gdbus or not bus_name.startswith("org.mpris.MediaPlayer2."):
+        return fail("error", "Не удалось поставить паузу.")
+    try:
+        subprocess.check_output(
+            [
+                gdbus,
+                "call",
+                "--session",
+                "--dest",
+                bus_name,
+                "--object-path",
+                "/org/mpris/MediaPlayer2",
+                "--method",
+                "org.mpris.MediaPlayer2.Player.Pause",
+            ],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return fail("error", "Не удалось поставить паузу.")
+    emit({"ok": True, "state": "paused", "message": "Пауза", "player": local_player_state()})
+    return 0
+
+
+def cmd_set_notify(args: argparse.Namespace) -> int:
+    enabled = str(args.enabled) in ("1", "true", "True")
+    write_private_json(PREFS_PATH, {"notifyInbox": enabled})
+    emit({"ok": True, "state": "saved", "notifyInbox": enabled})
+    return 0
+
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    title = clip(args.title, 80) or "PinePods"
+    body = clip(args.body, 180)
+    sender = shutil.which("omarchy-notification-send")
+    if not sender:
+        emit({"ok": False, "state": "error", "message": "Уведомления недоступны."})
+        return 1
+    try:
+        subprocess.check_call([sender, title, body], timeout=4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        emit({"ok": False, "state": "error", "message": "Не удалось показать уведомление."})
+        return 1
+    emit({"ok": True, "state": "notified"})
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="PinePods companion helper")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status")
+    sub.add_parser("save")
+    sub.add_parser("open")
+    open_keys = sub.add_parser("open-keys")
+    open_keys.add_argument("--print", action="store_true")
+    sub.add_parser("pause")
+    for name in ("bump", "remove"):
+        item = sub.add_parser(name)
+        item.add_argument("--episode-id", required=True)
+        item.add_argument("--youtube", default="0")
+    notify = sub.add_parser("set-notify")
+    notify.add_argument("--enabled", required=True)
+    send = sub.add_parser("notify")
+    send.add_argument("--title", default="PinePods")
+    send.add_argument("--body", default="")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "status":
+        return cmd_status()
+    if args.command == "save":
+        return cmd_save()
+    if args.command == "bump":
+        return cmd_queue_action(args, "/api/data/queue_bump")
+    if args.command == "remove":
+        return cmd_queue_action(args, "/api/data/remove_queued_pod")
+    if args.command == "open":
+        return cmd_open()
+    if args.command == "open-keys":
+        return cmd_open_keys(print_only=bool(args.print))
+    if args.command == "pause":
+        return cmd_pause()
+    if args.command == "set-notify":
+        return cmd_set_notify(args)
+    if args.command == "notify":
+        return cmd_notify(args)
+    return fail("error", "Неизвестная команда.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
