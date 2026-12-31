@@ -19,10 +19,11 @@
 
 ## Установка
 
-Обычный способ — поставить плагин из публичного репозитория:
+Обычный способ — поставить плагин из публичного репозитория, затем включить его:
 
 ```bash
-omarchy plugin add https://github.com/zzzgrzzzk/omapods --enable --section right
+omarchy plugin add https://github.com/zzzgrzzzk/omapods --yes
+omarchy plugin enable pinepods.companion --section right
 ```
 
 `omarchy plugin add` принимает git-адрес, а не обычную папку. Если репозиторий недоступен или плагин лежит только локально, скопируйте папку целиком:
@@ -40,7 +41,8 @@ omarchy plugin enable pinepods.companion --section right
 Если эта же папка стала локальным git-репозиторием с `manifest.json` в корне, её можно поставить так:
 
 ```bash
-omarchy plugin add "file:///absolute/path/to/plugin" --enable --section right
+omarchy plugin add "file:///absolute/path/to/plugin" --yes
+omarchy plugin enable pinepods.companion --section right
 ```
 
 Снять плагин: `omarchy plugin remove pinepods.companion`. Папку, скопированную вручную, Omarchy при удалении сохраняет резервной копией, а не стирает сразу.
