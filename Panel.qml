@@ -136,7 +136,7 @@ Panel {
         Column {
           id: column
           width: flick.width
-          spacing: Style.space(10)
+          spacing: Style.space(6)
 
           Text {
             width: parent.width
@@ -426,20 +426,23 @@ Panel {
             color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
             border.width: 1
             border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
-            implicitHeight: inboxColumn.implicitHeight + Style.space(20)
+            implicitHeight: inboxColumn.implicitHeight + Style.space(12)
 
             Column {
               id: inboxColumn
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: parent.top
-              anchors.margins: Style.space(10)
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(10)
+              anchors.topMargin: Style.space(6)
+              anchors.bottomMargin: Style.space(6)
               spacing: 0
 
               Text {
                 width: parent.width
-                topPadding: Style.space(8)
-                bottomPadding: Style.space(12)
+                topPadding: Style.space(2)
+                bottomPadding: Style.space(6)
                 textFormat: Text.PlainText
                 text: "Входящие: " + (root.service ? root.service.inboxCount : 0)
                 color: root.foreground
@@ -481,8 +484,8 @@ Panel {
 
                     ColumnLayout {
                       Layout.fillWidth: true
-                      Layout.topMargin: Style.space(8)
-                      Layout.bottomMargin: Style.space(8)
+                      Layout.topMargin: Style.space(4)
+                      Layout.bottomMargin: Style.space(4)
                       spacing: Style.space(2)
 
                       Text {
@@ -580,20 +583,23 @@ Panel {
             color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
             border.width: 1
             border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
-            implicitHeight: queueColumn.implicitHeight + Style.space(20)
+            implicitHeight: queueColumn.implicitHeight + Style.space(12)
 
             Column {
               id: queueColumn
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: parent.top
-              anchors.margins: Style.space(10)
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(10)
+              anchors.topMargin: Style.space(6)
+              anchors.bottomMargin: Style.space(6)
               spacing: 0
 
               Text {
                 width: parent.width
-                topPadding: Style.space(8)
-                bottomPadding: Style.space(12)
+                topPadding: Style.space(2)
+                bottomPadding: Style.space(6)
                 textFormat: Text.PlainText
                 text: root.queueRows.length === 0 ? "Очередь пуста" : "Очередь"
                 color: root.dim
@@ -624,8 +630,8 @@ Panel {
 
                     ColumnLayout {
                       Layout.fillWidth: true
-                      Layout.topMargin: Style.space(8)
-                      Layout.bottomMargin: Style.space(8)
+                      Layout.topMargin: Style.space(4)
+                      Layout.bottomMargin: Style.space(4)
                       spacing: Style.space(2)
 
                       Text {
