@@ -17,9 +17,15 @@
 
 Плагин работает внутри оболочки без песочницы и ходит на указанный вами сервер. Раз в несколько минут он заново читает очередь и входящие. Интервал задаётся настройкой `refreshIntervalMin`.
 
-## Установка из локальной папки
+## Установка
 
-`omarchy plugin add` принимает git-адрес, а не обычную папку. Пока репозитория нет, скопируйте папку плагина целиком:
+Обычный способ — поставить плагин из публичного репозитория:
+
+```bash
+omarchy plugin add https://github.com/zzzgrzzzk/omapods --enable --section right
+```
+
+`omarchy plugin add` принимает git-адрес, а не обычную папку. Если репозиторий недоступен или плагин лежит только локально, скопируйте папку целиком:
 
 ```bash
 mkdir -p ~/.config/omarchy/plugins
@@ -31,16 +37,10 @@ omarchy plugin enable pinepods.companion --section right
 
 Вместо `/path/to/plugin` укажите папку, в которой лежит `manifest.json`. Внутри папки плагина не должно быть символических ссылок.
 
-Если позже эта же папка станет локальным git-репозиторием с `manifest.json` в корне, её можно поставить так:
+Если эта же папка стала локальным git-репозиторием с `manifest.json` в корне, её можно поставить так:
 
 ```bash
 omarchy plugin add "file:///absolute/path/to/plugin" --enable --section right
-```
-
-Когда появится публичный git-адрес:
-
-```bash
-omarchy plugin add <git-url> --enable --section right
 ```
 
 Снять плагин: `omarchy plugin remove pinepods.companion`. Папку, скопированную вручную, Omarchy при удалении сохраняет резервной копией, а не стирает сразу.
